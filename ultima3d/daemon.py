@@ -182,7 +182,12 @@ def make_handler(out_dir: Path) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, {
                     "ok": True,
                     "tools": [
-                        {"name": tool.name, "description": (tool.description or "").splitlines()[0]}
+                        # Many docstrings open with a blank line: take the first
+                        # one that actually has text, not just the first line.
+                        {"name": tool.name,
+                         "description": next((ln.strip() for ln in
+                                              (tool.description or "").splitlines()
+                                              if ln.strip()), "")}
                         for tool in _visible_tools()
                     ],
                 })

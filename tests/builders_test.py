@@ -20,7 +20,7 @@ WORKER = os.path.join(os.path.dirname(__file__), "..", "blender", "worker.py")
 
 # Keep in sync with BUILDERS in blender/worker.py.
 BUILDERS = ["box", "rounded_box", "cylinder", "tapered_cylinder", "sphere", "torus",
-            "arch", "panel", "pipe", "curve", "extrusion", "lathe", "rock", "beam",
+            "arch", "panel", "pipe", "curve", "extrusion", "lathe", "loft", "rock", "beam",
             "barrel", "crate", "roof", "window", "door", "stairs", "column", "wall",
             "fence", "tree", "foliage_cluster", "weapon_blade", "weapon_handle", "text",
             "terrain", "scatter", "skydome", "stone_kerb", "flower_bed", "courier_statue", "bench", "lantern_post"]
@@ -30,6 +30,9 @@ REQUIRED_ARGS = {
     "pipe": {"path": [[0, 0, 0], [0, 0, 1], [0.5, 0, 1.5]]},
     "curve": {"points": [[0, 0, 0], [0.5, 0.2, 0.5], [1, 0, 1]]},
     "extrusion": {"profile2d": [[0, 0], [1, 0], [1, 0.4], [0, 0.4]]},
+    "loft": {"sections": [
+        {"center": [0, 0, 0], "profile": [[-0.2, -0.15], [0.2, -0.15], [0.2, 0.15], [-0.2, 0.15]]},
+        {"center": [0, 0, 0.5], "profile": [[-0.12, -0.1], [0.12, -0.1], [0.12, 0.1], [-0.12, 0.1]]}]},
     "lathe": {"profile2d": [[0.15, 0], [0.4, 0.1], [0.3, 0.5]], "segments": 16},
     "beam": {"start": [0, 0, 0], "end": [1, 1, 1]},
 }
@@ -120,6 +123,63 @@ for builder in BUILDERS:
         failures.append((builder, f"validate failed: {failed_checks}"))
         continue
     print(f"  [ok] {builder:16s} objects={len(registered)} tris={inspected['triangles']}")
+
+print("\nextrusion bevel / subdivision:")
+PROFILE = [[0, 0], [0.62, 0], [0.62, 0.34], [0.3, 0.5], [0.12, 0.44], [0, 0.36]]
+
+
+def extrusion(name, **extra):
+    return call("build", {"recipe": {"node": {"builder": "extrusion", "profile2d": PROFILE,
+                                              "depth": 0.22, "material": MATERIAL, **extra}},
+                          "name": name, "join": True})
+
+
+def failures_for(label, built, budget=8000):
+    """Validate the current asset and return the failed check names."""
+    if "error" in built:
+        failures.append((label, f"build: {built['error']}"))
+        return None
+    validated = call("validate", {"triangle_budget": budget})
+    if "error" in validated:
+        failures.append((label, f"validate: {validated['error']}"))
+        return None
+    return [c["check"] for c in validated["checks"] if not c["pass"]]
+
+
+flat = extrusion("ext_flat")
+flat_tris = flat.get("triangles", 0)
+bad = failures_for("extrusion-flat", flat)
+if bad:
+    failures.append(("extrusion-flat", f"validate failed: {bad}"))
+
+bev = extrusion("ext_bevel", bevel=0.02, bevel_segments=3)
+if bev.get("ignored_params"):
+    failures.append(("extrusion-bevel", f"bevel ignored: {bev['ignored_params']}"))
+elif bev.get("triangles", 0) <= flat_tris:
+    failures.append(("extrusion-bevel", f"bevel added no geometry ({flat_tris} -> {bev.get('triangles')})"))
+else:
+    bad = failures_for("extrusion-bevel", bev)
+    if bad:
+        failures.append(("extrusion-bevel", f"validate failed: {bad}"))
+    else:
+        print(f"  [ok] bevel  tris {flat_tris} -> {bev['triangles']}")
+
+# An absurd bevel width must be clamped rather than folding the slab.
+wide = extrusion("ext_wide", bevel=5.0, bevel_segments=2)
+bad = failures_for("extrusion-bevel-clamp", wide)
+if bad:
+    failures.append(("extrusion-bevel-clamp", f"validate failed: {bad}"))
+else:
+    print(f"  [ok] bevel clamp (5.0 requested)  tris={wide['triangles']}")
+
+sub = extrusion("ext_sub", bevel=0.02, bevel_segments=2, subdivision=1)
+bad = failures_for("extrusion-subdivision", sub, budget=80000)
+if bad:
+    failures.append(("extrusion-subdivision", f"validate failed: {bad}"))
+elif sub.get("triangles", 0) <= flat_tris:
+    failures.append(("extrusion-subdivision", "subdivision added no geometry"))
+else:
+    print(f"  [ok] subdivision 1  tris {flat_tris} -> {sub['triangles']}")
 
 proc.terminate()
 

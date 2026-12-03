@@ -1,4 +1,4 @@
-"""Tool-surface parity: the Python host must register the full 65-tool surface + prompt.
+"""Tool-surface parity: the Python host must register the full 66-tool surface + prompt.
 
 Mirrors rust/crates/ultima3d-server/tests/parity.rs so the restored Python host
 cannot silently lose tools, and checks the surface the skill and daemon rely on.
@@ -13,13 +13,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ultima3d.server  # noqa: F401  (registers the 18 procedural tools)
 from ultima3d.registry import mcp
 
-EXPECTED_COUNT = 65
+EXPECTED_COUNT = 66
 
 REQUIRED = {
     # procedural + pipeline
     "create_3d", "compile_blueprint", "refine_asset", "inspect_asset", "render_asset",
     "set_material", "set_geometry", "validate_asset", "check_assertions", "finalize_asset",
-    "rig_asset", "save_recipe", "load_recipe", "reset_scene", "ultima3d_status",
+    "rig_asset", "save_recipe", "load_recipe", "reset_scene", "import_asset", "ultima3d_status",
     "ultima3d_status_all", "export_asset_to_godot", "review_asset_loop",
     # live Blender
     "get_scene_info", "get_object_info", "execute_blender_code",    "get_viewport_screenshot",
@@ -53,7 +53,7 @@ def maybe_await(value):
 def main():
     tools = maybe_await(mcp.list_tools())
     names = {tool.name for tool in tools}
-    check("registry holds 65 tools", len(names) == EXPECTED_COUNT,
+    check("registry holds 66 tools", len(names) == EXPECTED_COUNT,
           f"got {len(names)}; missing={sorted(EXPECTED_COUNT and set())}")
     missing = sorted(REQUIRED - names)
     check("every required tool is registered", not missing, f"missing={missing}")

@@ -6,8 +6,9 @@
 // so the UI never touches the network stack directly (no CORS surface).
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, shell, nativeImage, screen } = require('electron');
 const { spawn } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const daemon = require('./daemon-client');
@@ -122,14 +123,45 @@ function buildTray() {
   tray.on('double-click', () => { win.show(); win.focus(); });
 }
 
+// -- window state -----------------------------------------------------------
+// Geometry lives here (the active tab lives in renderer localStorage).
+const STATE_FILE = () => path.join(app.getPath('userData'), 'window-state.json');
+
+function loadBounds() {
+  try {
+    const { bounds: b } = JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8'));
+    if (!b || typeof b.x !== 'number' || typeof b.width !== 'number') return null;
+    // A monitor may be gone since the last run: only reuse a position still on a display.
+    return screen.getAllDisplays().some(({ workArea: a }) =>
+      b.x < a.x + a.width && b.x + b.width > a.x && b.y < a.y + a.height && b.y + b.height > a.y)
+      ? b : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+let saveTimer = null;
+function saveBounds() {
+  if (!win || win.isDestroyed() || win.isMinimized()) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      fs.mkdirSync(path.dirname(STATE_FILE()), { recursive: true });
+      fs.writeFileSync(STATE_FILE(), JSON.stringify({ bounds: win.getNormalBounds() }));
+    } catch (e) { /* state is convenience, never fatal */ }
+  }, 300);
+}
+
 // -- window -----------------------------------------------------------------
 function createWindow() {
   win = new BrowserWindow({
-    width: 1020, height: 720,
+    width: 1020, height: 720, ...(loadBounds() || {}),
     title: 'Ultima3D Dashboard',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.on('moved', saveBounds);
+  win.on('resized', saveBounds);
   win.on('minimize', (e) => { e.preventDefault(); win.hide(); });
   win.on('close', (e) => {
     if (!quitting) { e.preventDefault(); win.hide(); }

@@ -17,6 +17,7 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 import traceback
 
@@ -71,6 +72,8 @@ def _clear_scene():
     STATE["recipe"] = None
     STATE["blueprint"] = None
     STATE["manifest"] = None
+    STATE["ignored_params"] = {}
+    STATE["texture_fallbacks"] = []
 
 
 def _asset_objects():
@@ -173,14 +176,17 @@ def material_color(mat_spec, default=None):
 
 
 def _simple_mat(name, base_color, roughness=0.6, metallic=0.0, texture=None,
-                tex_scale=3.0, tex_blend=0.5, tex_seed=0):
+                tex_scale=3.0, tex_blend=0.5, tex_seed=0, tex_veins=0.5,
+                tex_vein_tone=0.35, tex_vein_color=None, tex_vein_mix=0.45):
     """Flat PBR, or a procedural preset when texture names one."""
     mat = bpy.data.materials.get(name)
     if mat is None:
         mat = bpy.data.materials.new(name)
     _set_principled(mat, base_color, roughness, metallic)
     if texture:
-        _apply_procedural(mat, texture, base_color, tex_scale, tex_blend, tex_seed)
+        _apply_procedural(mat, texture, base_color, tex_scale, tex_blend, tex_seed,
+                          tex_veins, vein_tone=tex_vein_tone,
+                          vein_color=tex_vein_color, vein_mix=tex_vein_mix)
     return mat
 
 
@@ -188,7 +194,7 @@ def _simple_mat(name, base_color, roughness=0.6, metallic=0.0, texture=None,
 # fall back to flat color with a warning, never a crashed build.
 TEXTURE_PRESETS = ("wood_grain", "bark", "stone", "mossy", "grass_blend",
                    "worn_metal", "fabric", "plaster", "concrete",
-                   "brushed_metal", "leather", "soil")
+                   "brushed_metal", "leather", "soil", "marble")
 
 
 def _mat_fresh(mat):
@@ -276,13 +282,24 @@ def _bump(nodes, links, princ, height_out, strength=0.5, distance=0.2):
     return bump
 
 
+def _vein_target(vein_color=None):
+    """Linear RGB vein colour, defaulting to the neutral grey the preset has always used."""
+    if vein_color is None:
+        return (0.32, 0.33, 0.37)
+    values = [float(c) for c in vein_color]
+    if len(values) != 3:
+        raise ValueError("vein_color needs 3 linear RGB floats")
+    return tuple(max(0.0, min(1.0, c)) for c in values)
+
+
 def _shade(base, f, toward):
     """Lerp base toward a target color by f (0..1), clamped."""
     return [max(0.0, min(1.0, b + (t - b) * f)) for b, t in zip(base, toward)]
 
 
 def _apply_procedural(mat, preset, base_color=(0.6, 0.6, 0.6), scale=3.0,
-                      blend=0.5, seed=0):
+                      blend=0.5, seed=0, veins=0.5, vein_tone=0.35,
+                      vein_color=None, vein_mix=0.45):
     """Build a small EEVEE-safe node chain for a named preset. Warns on unknown."""
     base = [float(c) for c in (base_color or (0.6, 0.6, 0.6))]
     if preset == "wood_grain":
@@ -413,10 +430,14 @@ def _apply_procedural(mat, preset, base_color=(0.6, 0.6, 0.6), scale=3.0,
         _rough_from(nodes, links, princ, mix.outputs.get("Color"), 0.7, 0.95)
         _bump(nodes, links, princ, mix.outputs.get("Color"), 0.35, 0.12)
     elif preset == "brushed_metal":
+        # Streaks must run along the part (Z), so the noise varies fast across X/Y and
+        # slowly along Z; the old Y-only stretch baked horizontal rings into roughness.
         nodes, links, princ, tex = _tex_chain(
-            mat, "ShaderNodeTexNoise", seed, (float(scale), float(scale) * 25.0, float(scale)))
+            mat, "ShaderNodeTexNoise", seed,
+            (float(scale) * 25.0, float(scale) * 25.0, float(scale)))
         detail = _tex_layer(nodes, links, "ShaderNodeTexNoise",
-                            (float(scale), float(scale) * 25.0, float(scale)), seed + 17)
+                            (float(scale) * 25.0, float(scale) * 25.0,
+                             float(scale) * 2.0), seed + 17)
         mix = _mix_detail(nodes, links, tex.outputs.get("Fac"),
                           detail.outputs.get("Fac"), 0.3)
         ramp = _ramp(nodes, links, mix.outputs.get("Color"),
@@ -455,9 +476,73 @@ def _apply_procedural(mat, preset, base_color=(0.6, 0.6, 0.6), scale=3.0,
         links.new(ramp.outputs.get("Color"), princ.inputs.get("Base Color"))
         _rough_from(nodes, links, princ, mix.outputs.get("Color"), 0.9, 1.0)
         _bump(nodes, links, princ, mix.outputs.get("Color"), 0.7, 0.3)
+    elif preset == "marble":
+        # Voronoi cell boundaries (distance-to-edge) warped by noise: thin branching veins
+        # that meander. The ramp keeps everything but the edge black.
+        v = max(0.0, min(1.0, float(veins)))
+        b = max(0.0, min(1.0, float(blend)))
+        nodes, links, princ = _mat_fresh(mat)
+        coord = nodes.new("ShaderNodeTexCoord")
+        mapping = nodes.new("ShaderNodeMapping")
+        bs = _tex_scale_v(scale)
+        mapping.inputs["Scale"].default_value = (bs[0], bs[1] * 0.55, bs[2])
+        mapping.inputs["Location"].default_value = (float(seed) * 3.7 % 10,
+                                                    float(seed) * 7.3 % 10, 0.0)
+        links.new(coord.outputs.get("Generated"), mapping.inputs.get("Vector"))
+        warp = nodes.new("ShaderNodeTexNoise")
+        try:
+            warp.inputs["Scale"].default_value = 5.0 + 6.0 * v
+            warp.inputs["Detail"].default_value = 6.0
+        except (KeyError, IndexError):
+            pass
+        links.new(mapping.outputs.get("Vector"), warp.inputs.get("Vector"))
+        offset = nodes.new("ShaderNodeVectorMath")
+        offset.operation = "SCALE"
+        try:
+            offset.inputs["Scale"].default_value = 0.16 + 0.34 * v
+        except (KeyError, IndexError):
+            pass
+        links.new(warp.outputs.get("Color"), offset.inputs[0])
+        shifted = nodes.new("ShaderNodeVectorMath")
+        shifted.operation = "ADD"
+        links.new(mapping.outputs.get("Vector"), shifted.inputs[0])
+        links.new(offset.outputs.get("Vector"), shifted.inputs[1])
+        vor = nodes.new("ShaderNodeTexVoronoi")
+        try:
+            vor.feature = "DISTANCE_TO_EDGE"
+        except (AttributeError, TypeError):
+            pass
+        try:
+            vor.inputs["Scale"].default_value = 1.6 + 3.4 * v
+        except (KeyError, IndexError):
+            pass
+        links.new(shifted.outputs.get("Vector"), vor.inputs.get("Vector"))
+        edge = vor.outputs.get("Distance") or vor.outputs.get("Fac")
+        # Narrow window: vein at the cell edge (distance ~0), base colour immediately away
+        # from it. tex_blend sets width, tex_vein_tone scales brightness, and
+        # tex_vein_color/tex_vein_mix pick the vein hue independently of the stone.
+        tone = max(0.0, min(1.0, float(vein_tone)))
+        mix = max(0.0, min(1.0, float(vein_mix)))
+        vein = _shade(base, mix * tone, _vein_target(vein_color))
+        ramp = nodes.new("ShaderNodeValToRGB")
+        links.new(edge, ramp.inputs.get("Fac"))
+        els = ramp.color_ramp.elements
+        els[0].position = 0.0
+        els[0].color = (*vein, 1.0)
+        els[1].position = 0.010 + 0.040 * b
+        els[1].color = (*base, 1.0)
+        links.new(ramp.outputs.get("Color"), princ.inputs.get("Base Color"))
+        try:
+            r0 = float(princ.inputs["Roughness"].default_value)
+        except (KeyError, IndexError):
+            r0 = 0.1
+        _rough_from(nodes, links, princ, ramp.outputs.get("Color"),
+                    max(0.02, r0 - 0.04), min(1.0, r0 + 0.20))
+        _bump(nodes, links, princ, ramp.outputs.get("Color"), 0.18, 0.10)
     else:
         import warnings
         warnings.warn(f"unknown texture preset {preset!r}; using flat color")
+        STATE.setdefault("texture_fallbacks", []).append(str(preset))
     return mat
 
 
@@ -501,6 +586,27 @@ def _shade_smooth_auto(ob, angle_deg=35):
                 m.node_group = ng
         except Exception:
             pass
+
+
+def _shade_smooth_final(ob, angle_deg=60.0):
+    """Smooth-shade a finished mesh, splitting creases sharper than angle_deg."""
+    if ob.type != "MESH" or not ob.data.polygons:
+        return
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    bpy.ops.object.select_all(action="DESELECT")
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    # 4.1+ operators; the loop above already smooths if neither exists.
+    for op_name in ("shade_smooth_by_angle", "shade_auto_smooth"):
+        op = getattr(bpy.ops.object, op_name, None)
+        if op is None:
+            continue
+        try:
+            op(angle=math.radians(float(angle_deg)))
+            return
+        except Exception:
+            continue
 
 
 def _tri_count(ob):
@@ -589,7 +695,11 @@ def _register_node(manifest, node, before, mat_spec):
                                   base or (0.6, 0.6, 0.6),
                                   mat_spec.get("tex_scale", 3.0),
                                   mat_spec.get("tex_blend", 0.5),
-                                  mat_spec.get("tex_seed", 0))
+                                  mat_spec.get("tex_seed", 0),
+                                  mat_spec.get("tex_veins", 0.5),
+                                  vein_tone=mat_spec.get("tex_vein_tone", 0.35),
+                                  vein_color=mat_spec.get("tex_vein_color"),
+                                  vein_mix=mat_spec.get("tex_vein_mix", 0.45))
     return created
 
 
@@ -754,8 +864,9 @@ def create_curve(name, points, location=(0, 0, 0), **_):
     return create_pipe(name, points, radius=0.01, location=location)
 
 
-def create_extrusion(name, profile2d, depth=0.5, location=(0, 0, 0), rotation=(0, 0, 0), **_):
-    """profile2d: list of [x,y] points forming a closed polygon, extruded in Z."""
+def create_extrusion(name, profile2d, depth=0.5, location=(0, 0, 0), rotation=(0, 0, 0),
+                     bevel=0.0, bevel_segments=2, subdivision=0, smooth=True, **_):
+    """profile2d: list of [x,y] points forming a closed polygon, extruded in Z; bevel rounds the rim and subdivision domes the slab."""
     mesh = bpy.data.meshes.new(name)
     bm = bmesh.new()
     vs = [bm.verts.new((p[0], p[1], 0)) for p in profile2d]
@@ -766,7 +877,20 @@ def create_extrusion(name, profile2d, depth=0.5, location=(0, 0, 0), rotation=(0
     ob = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(ob)
     _solidify(ob, depth)
-    return _place(ob, name, location, rotation)
+    if bevel:
+        # Cap the rim width against the thinnest span so a bevel cannot fold the slab.
+        xs = [float(p[0]) for p in profile2d]
+        ys = [float(p[1]) for p in profile2d]
+        span = min(float(depth), max(1e-6, min(max(xs) - min(xs), max(ys) - min(ys))))
+        _bevel_mod(ob, min(float(bevel), 0.45 * span), int(bevel_segments))
+    if subdivision:
+        m = ob.modifiers.new("Subdivision", "SUBSURF")
+        m.levels = max(1, min(3, int(subdivision)))
+        m.render_levels = m.levels
+    out = _place(ob, name, location, rotation)
+    if smooth:
+        _shade_smooth_auto(out)
+    return out
 
 
 def create_lathe(name, profile2d, segments=24, location=(0, 0, 0), **_):
@@ -804,6 +928,127 @@ def create_lathe(name, profile2d, segments=24, location=(0, 0, 0), **_):
     bpy.context.scene.collection.objects.link(ob)
     _shade_smooth_auto(ob)
     return _place(ob, name, location)
+
+
+def _loft_frames(centers):
+    """Parallel-transported frames along a polyline, so a curved centreline cannot twist."""
+    n = len(centers)
+    tangents = []
+    for i in range(n):
+        if i == 0:
+            t = centers[1] - centers[0]
+        elif i == n - 1:
+            t = centers[-1] - centers[-2]
+        else:
+            t = centers[i + 1] - centers[i - 1]
+        if t.length < 1e-9:
+            raise ValueError(f"loft: section {i} has a zero-length tangent")
+        tangents.append(t.normalized())
+    ref = Vector((0.0, 0.0, 1.0))
+    if abs(tangents[0].dot(ref)) > 0.9:
+        ref = Vector((1.0, 0.0, 0.0))
+    normal = (ref - tangents[0] * ref.dot(tangents[0])).normalized()
+    frames = []
+    for i, t in enumerate(tangents):
+        if i:
+            prev = tangents[i - 1]
+            axis = prev.cross(t)
+            if axis.length > 1e-9:
+                k = axis.normalized()
+                angle = prev.angle(t)
+                normal = (normal * math.cos(angle) + k.cross(normal) * math.sin(angle)
+                          + k * k.dot(normal) * (1 - math.cos(angle)))
+            normal = (normal - t * normal.dot(t)).normalized()
+        frames.append((normal.copy(), t.cross(normal).normalized()))
+    return tangents, frames
+
+
+def create_loft(name, sections, location=(0, 0, 0), rotation=(0, 0, 0),
+                cap_ends=True, smooth=True, **_):
+    """Loft closed 2D profiles along a centreline; each section is {center, profile, scale?, roll?}."""
+    if not isinstance(sections, (list, tuple)) or len(sections) < 2:
+        raise ValueError("loft: `sections` needs at least 2 cross-sections")
+    centers, profiles, scales, rolls = [], [], [], []
+    for i, sec in enumerate(sections):
+        if not isinstance(sec, dict):
+            raise ValueError(f"loft: section {i} must be an object with center/profile")
+        center = sec.get("center")
+        profile = sec.get("profile")
+        if not isinstance(center, (list, tuple)) or len(center) != 3:
+            raise ValueError(f"loft: section {i} `center` must be [x, y, z]")
+        centers.append(Vector(tuple(float(c) for c in center)))
+        if not isinstance(profile, (list, tuple)) or len(profile) < 3:
+            raise ValueError(f"loft: section {i} `profile` needs at least 3 [u, v] points")
+        pts = []
+        for p in profile:
+            if not isinstance(p, (list, tuple)) or len(p) != 2:
+                raise ValueError(f"loft: section {i} profile points must be [u, v] pairs")
+            pts.append((float(p[0]), float(p[1])))
+        profiles.append(pts)
+        scale = sec.get("scale", (1.0, 1.0))
+        if not isinstance(scale, (list, tuple)) or len(scale) != 2:
+            raise ValueError(f"loft: section {i} `scale` must be [su, sv]")
+        if float(scale[0]) <= 0 or float(scale[1]) <= 0:
+            raise ValueError(f"loft: section {i} `scale` must be positive on both axes")
+        scales.append((float(scale[0]), float(scale[1])))
+        rolls.append(float(sec.get("roll", 0.0)))
+    counts = {len(p) for p in profiles}
+    if len(counts) != 1:
+        raise ValueError(
+            "loft: every section needs the same vertex count, got "
+            + ", ".join(f"section {i}={len(p)}" for i, p in enumerate(profiles)))
+    n = counts.pop()
+    # Signed area decides the winding; flipping once here keeps every ring outward-facing.
+    flip = False
+    for i, pts in enumerate(profiles):
+        area = 0.0
+        for j in range(n):
+            x0, y0 = pts[j]
+            x1, y1 = pts[(j + 1) % n]
+            area += x0 * y1 - x1 * y0
+        if abs(area) < 1e-9:
+            raise ValueError(f"loft: section {i} profile is degenerate (zero area)")
+        flip = flip or area < 0
+    if flip:
+        profiles = [list(reversed(p)) for p in profiles]
+    for i in range(len(centers) - 1):
+        if (centers[i + 1] - centers[i]).length < 1e-9:
+            raise ValueError(f"loft: sections {i} and {i + 1} share a centre")
+    tangents, frames = _loft_frames(centers)
+    # Practical fold guard: a centreline that doubles back would self-intersect later,
+    # so it is refused here rather than shipped as broken geometry.
+    for i in range(len(tangents) - 1):
+        if tangents[i].dot(centers[i + 1] - centers[i]) <= 0:
+            raise ValueError(f"loft: centreline doubles back between sections {i} and {i + 1}")
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    rings = []
+    for i, pts in enumerate(profiles):
+        normal, binormal = frames[i]
+        roll = rolls[i]
+        if roll:
+            normal, binormal = (normal * math.cos(roll) + binormal * math.sin(roll),
+                                binormal * math.cos(roll) - normal * math.sin(roll))
+        su, sv = scales[i]
+        rings.append([bm.verts.new(centers[i] + normal * (u * su) + binormal * (v * sv))
+                      for u, v in pts])
+    for i in range(len(rings) - 1):
+        for j in range(n):
+            k = (j + 1) % n
+            bm.faces.new((rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]))
+    if cap_ends:
+        bm.faces.new(rings[0])
+        bm.faces.new(tuple(reversed(rings[-1])))
+    bm.normal_update()
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+    ob = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(ob)
+    out = _place(ob, name, location, rotation)
+    if smooth:
+        _shade_smooth_auto(out)
+    return out
 
 
 def create_boolean_cut(name, target, cutter, operation="DIFFERENCE", solver="EXACT", **_):
@@ -2556,7 +2801,8 @@ BUILDERS = {
     "box": create_box, "rounded_box": create_rounded_box, "cylinder": create_cylinder,
     "tapered_cylinder": create_tapered_cylinder, "sphere": create_sphere, "torus": create_torus,
     "arch": create_arch, "panel": create_panel, "pipe": create_pipe, "curve": create_curve,
-    "extrusion": create_extrusion, "lathe": create_lathe, "rock": create_rock, "beam": create_beam,
+    "extrusion": create_extrusion, "lathe": create_lathe, "loft": create_loft,
+    "rock": create_rock, "beam": create_beam,
     "barrel": build_barrel, "crate": build_crate, "roof": build_roof, "window": build_window,
     "door": build_door, "stairs": build_stairs, "column": build_column, "wall": build_wall,
     "fence": build_fence, "tree": build_tree, "foliage_cluster": build_foliage_cluster,
@@ -2582,6 +2828,9 @@ def op_build(params):
     if params.get("fresh", True):
         _clear_scene()
     STATE["blueprint"] = blueprint
+    # Warnings describe the last build only; a rebuild starts from a clean slate.
+    STATE["texture_fallbacks"] = []
+    STATE["ignored_params"] = {}
     manifest = {"objects": {}, "materials": [], "root_collection": ASSET_COLLECTION}
     # Visible early so order-dependent builders (scatter reads the terrain node
     # spec and earlier nodes' outputs) resolve against the recipe being built.
@@ -2620,10 +2869,19 @@ def op_build(params):
     STATE["recipe"] = recipe
     STATE["manifest"] = manifest
     _join_and_normalize(params.get("join", True))
+    STATE["ignored_params"] = ignored_params
+    warnings_out = []
+    for node, info in ignored_params.items():
+        warnings_out.append(
+            f"node {node!r}: ignored parameter(s) {', '.join(info.get('ignored') or [])}; "
+            f"accepted: {', '.join(info.get('accepted') or [])}")
+    for mat_name in sorted(set(STATE.get("texture_fallbacks") or [])):
+        warnings_out.append(f"unknown texture preset {mat_name!r}; built with flat colour")
     return {"created": [n for objs in manifest["objects"].values() for n in objs],
             "manifest": {k: manifest[k] for k in ("objects", "materials", "root_collection")},
             "node_triangles": node_tris,
             "ignored_params": ignored_params,
+            "warnings": warnings_out,
             "object_count": len(_asset_objects()),
             "triangles": sum(_tri_count(o) for o in _asset_objects())}
 
@@ -2665,6 +2923,11 @@ def _join_and_normalize(join):
         _merge_doubles(o)
         if not o.data.uv_layers:
             _uv_unwrap(o)
+    # Shading resolves last: bevel/subdiv faces are created after builders shade their own
+    # meshes and the glTF exporter ignores the shading node group, so creases are marked
+    # on the finished mesh instead.
+    for o in _asset_meshes():
+        _shade_smooth_final(o, 60.0)
 
 
 def op_set_material(params):
@@ -2675,7 +2938,11 @@ def op_set_material(params):
     mat = _simple_mat(params["name"], material_color(params, (0.6, 0.6, 0.6)),
                       params.get("roughness", 0.6), params.get("metallic", 0.0),
                       params.get("texture"), params.get("tex_scale", 3.0),
-                      params.get("tex_blend", 0.5), params.get("tex_seed", 0))
+                      params.get("tex_blend", 0.5), params.get("tex_seed", 0),
+                      params.get("tex_veins", 0.5),
+                      tex_vein_tone=params.get("tex_vein_tone", 0.35),
+                      tex_vein_color=params.get("tex_vein_color"),
+                      tex_vein_mix=params.get("tex_vein_mix", 0.45))
     for ob in targets:
         ob.data.materials.clear()
         ob.data.materials.append(mat)
@@ -2885,6 +3152,17 @@ def op_validate(params):
           "all object scales applied")
     check("non_manifold_edges", nonmanifold == 0 or params.get("allow_non_manifold", True),
           f"{nonmanifold} non-manifold edges (ok for stylized hard-surface)")
+    # Inputs that were supplied but never took effect: builder parameters swallowed by
+    # the **_ catch-all, and texture presets that fell back to flat colour.
+    dropped = [f"{node}.{key}" for node, info in (STATE.get("ignored_params") or {}).items()
+               for key in (info.get("ignored") or [])]
+    fallbacks = sorted(set(STATE.get("texture_fallbacks") or []))
+    problems = dropped + [f"texture:{name}" for name in fallbacks]
+    check("params_respected",
+          not problems or params.get("allow_ignored_params", False),
+          "every supplied parameter was applied" if not problems else
+          f"{len(problems)} ignored: {', '.join(problems[:8])} "
+          f"(allow_ignored_params=True to accept a degraded build)")
 
     # Foliage-specific checks, only when a canopy was built this session.
     for rec in STATE.get("foliage") or []:
@@ -3444,6 +3722,44 @@ def _uv_unwrap(ob, angle=66):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
+def _emit_bake_setup(mat, socket_name):
+    """Route one Principled socket into emission for an EMIT bake and return a restore callable."""
+    bsdf = _principled_of(mat)
+    if bsdf is None:
+        return None
+    src = bsdf.inputs.get(socket_name)
+    emis = bsdf.inputs.get("Emission Color")
+    strength = bsdf.inputs.get("Emission Strength")
+    if src is None or emis is None or strength is None:
+        return None
+    links = mat.node_tree.links
+    saved_emis = tuple(emis.default_value)
+    saved_strength = strength.default_value
+    saved_link = emis.links[0].from_socket if emis.is_linked else None
+    if saved_link is not None:
+        links.remove(emis.links[0])
+    src_link = src.links[0].from_socket if src.is_linked else None
+    if src_link is not None:
+        links.new(src_link, emis)
+    else:
+        value = src.default_value
+        if hasattr(value, "__len__"):
+            emis.default_value = (value[0], value[1], value[2], 1.0)
+        else:
+            emis.default_value = (value, value, value, 1.0)
+    strength.default_value = 1.0
+
+    def restore():
+        for link in list(emis.links):
+            links.remove(link)
+        emis.default_value = saved_emis
+        strength.default_value = saved_strength
+        if saved_link is not None:
+            links.new(saved_link, emis)
+
+    return restore
+
+
 def _bake_textures(ob, res, channels, out_dir, prefix=None):
     """Bake PBR channels via bake-image nodes into shared per-channel PNGs in out_dir."""
     sc = bpy.context.scene
@@ -3462,25 +3778,9 @@ def _bake_textures(ob, res, channels, out_dir, prefix=None):
     if not slots:
         return {"error": "no materials to bake"}
 
-    # temporary metallic->emission values for the metallic channel (no Cycles pass exists)
-    saved_emission = []
-    metallic = ch_metallic = None
-    if "metallic" in channels:
-        for _, mat in slots:
-            bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.use_nodes else None
-            m = 0.0
-            if bsdf and "Metallic" in bsdf.inputs:
-                try:
-                    m = bsdf.inputs["Metallic"].default_value
-                except Exception:
-                    m = 0.0
-            saved_emission.append((mat,
-                                   bsdf.inputs["Emission Color"].default_value[:] if bsdf and "Emission Color" in bsdf.inputs else None,
-                                   bsdf.inputs["Emission Strength"].default_value if bsdf and "Emission Strength" in bsdf.inputs else None,
-                                   bsdf))
-            if bsdf and "Emission Color" in bsdf.inputs:
-                bsdf.inputs["Emission Color"].default_value = (m, m, m, 1.0)
-                bsdf.inputs["Emission Strength"].default_value = 1.0
+    # Channels Cycles has no bake pass for (a metal's base colour, a linked metallic
+    # value) are baked by routing the socket into emission first; each restores on exit.
+    restores = []
 
     bake_imgs = {}
     bake_nodes = []
@@ -3500,22 +3800,26 @@ def _bake_textures(ob, res, channels, out_dir, prefix=None):
                 mat.node_tree.nodes.active = node
                 bake_nodes.append((mat, node))
 
-            if ch == "albedo":
-                sc.cycles.bake_type = "DIFFUSE"
-                sc.render.bake.use_pass_direct = False
-                sc.render.bake.use_pass_indirect = False
-                sc.render.bake.use_pass_color = True
-            elif ch == "metallic":
+            if ch in ("albedo", "metallic"):
+                # The DIFFUSE colour pass is black on a metal (no diffuse lobe), which is
+                # why metallic exports used to ship a black base colour.
                 sc.cycles.bake_type = "EMIT"
+                socket = "Base Color" if ch == "albedo" else "Metallic"
+                for _, mat in slots:
+                    restore = _emit_bake_setup(mat, socket)
+                    if restore:
+                        restores.append(restore)
             else:
                 sc.cycles.bake_type = {"normal": "NORMAL", "roughness": "ROUGHNESS"}[ch]
 
             bpy.ops.object.select_all(action="DESELECT")
             ob.select_set(True)
             bpy.context.view_layer.objects.active = ob
-            bpy.ops.object.bake(type=sc.cycles.bake_type, use_clear=True)
-            if ch == "albedo":
-                sc.render.bake.use_pass_color = False
+            try:
+                bpy.ops.object.bake(type=sc.cycles.bake_type, use_clear=True)
+            finally:
+                while restores:
+                    restores.pop()()
 
             path = os.path.join(out_dir, f"{prefix or ob.name}_{ch}.png")
             img.filepath_raw = path
@@ -3527,10 +3831,8 @@ def _bake_textures(ob, res, channels, out_dir, prefix=None):
             mat.node_tree.nodes.remove(node)
         for img in bake_imgs.values():
             bpy.data.images.remove(img)
-        for mat, em_col, em_str, bsdf in saved_emission:
-            if bsdf and em_col is not None:
-                bsdf.inputs["Emission Color"].default_value = em_col
-                bsdf.inputs["Emission Strength"].default_value = em_str or 0.0
+        while restores:
+            restores.pop()()
     return out
 
 
@@ -3672,6 +3974,385 @@ def _export_glb(ob, path):
                               export_yup=True, export_apply=True)
 
 
+# ---------------------------------------------------------------------------
+# detail_source: high-poly to low-poly tangent normal transfer (opt-in)
+# ---------------------------------------------------------------------------
+
+DETAIL_TMP = "ultima3d_detail_tmp"
+
+
+class _BakeState:
+    """Snapshot every setting the transfer touches and restore it, including after a failure."""
+
+    def __init__(self):
+        self.mode = "OBJECT"
+        self.active = None
+        self.selection = {}
+        self.engine = None
+        self.bake = {}
+        self.cycles = {}
+        self.objects = set()
+        self.meshes = set()
+        self.materials = set()
+        self.images = set()
+
+    def __enter__(self):
+        sc = bpy.context.scene
+        vl = bpy.context.view_layer
+        self.mode = bpy.context.mode
+        self.active = vl.objects.active
+        self.selection = {o: o.select_get() for o in vl.objects}
+        self.engine = sc.render.engine
+        b = sc.render.bake
+        self.bake = {p.identifier: getattr(b, p.identifier) for p in b.bl_rna.properties
+                     if p.identifier != "rna_type" and not p.is_readonly}
+        if hasattr(sc, "cycles"):
+            self.cycles = {"samples": sc.cycles.samples, "bake_type": sc.cycles.bake_type}
+        self.objects = set(bpy.data.objects)
+        self.meshes = set(bpy.data.meshes)
+        self.materials = set(bpy.data.materials)
+        self.images = set(bpy.data.images)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            self._restore()
+        finally:
+            self._purge()
+        return False
+
+    def _restore(self):
+        sc = bpy.context.scene
+        try:
+            if bpy.context.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode="OBJECT")
+        except Exception:
+            pass
+        try:
+            sc.render.engine = self.engine
+        except Exception:
+            pass
+        b = sc.render.bake
+        for key, value in self.bake.items():
+            try:
+                setattr(b, key, value)
+            except Exception:
+                pass
+        if self.cycles and hasattr(sc, "cycles"):
+            for key, value in self.cycles.items():
+                try:
+                    setattr(sc.cycles, key, value)
+                except Exception:
+                    pass
+        vl = bpy.context.view_layer
+        for ob, sel in self.selection.items():
+            try:
+                if ob.name in bpy.data.objects:
+                    ob.select_set(sel)
+            except Exception:
+                pass
+        try:
+            vl.objects.active = self.active if (self.active and self.active.name in bpy.data.objects) else None
+        except Exception:
+            pass
+        try:
+            if self.mode and self.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode=self.mode)
+        except Exception:
+            pass
+
+    def _purge(self):
+        for ob in [o for o in bpy.data.objects if o not in self.objects]:
+            bpy.data.objects.remove(ob, do_unlink=True)
+        for data in [m for m in bpy.data.meshes if m not in self.meshes]:
+            if data.users == 0:
+                bpy.data.meshes.remove(data)
+        for mat in [m for m in bpy.data.materials if m not in self.materials]:
+            if mat.users == 0:
+                bpy.data.materials.remove(mat)
+        for img in [i for i in bpy.data.images if i not in self.images]:
+            bpy.data.images.remove(img)
+        col = bpy.data.collections.get(DETAIL_TMP)
+        if col is not None and not col.objects:
+            bpy.data.collections.remove(col)
+
+
+def _detail_bounds(ob):
+    """World-space (min, max) corners of one object's bounding box."""
+    pts = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+    return (tuple(min(p[i] for p in pts) for i in range(3)),
+            tuple(max(p[i] for p in pts) for i in range(3)))
+
+
+def _import_detail_source(path):
+    """Validate and import a high-poly GLB into an isolated collection; returns its only mesh."""
+    src = _import_source({"path": path})
+    before = set(bpy.data.objects)
+    try:
+        bpy.ops.import_scene.gltf(filepath=src, bone_heuristic="TEMPERANCE")
+    except Exception:
+        _discard_new_objects(before)
+        raise ValueError("detail_source could not be imported: %s" % os.path.basename(src))
+    new = [o for o in bpy.data.objects if o not in before]
+    meshes = [o for o in new if o.type == "MESH"]
+    for ob in [o for o in new if o.type != "MESH"]:
+        bpy.data.objects.remove(ob, do_unlink=True)
+    if not meshes:
+        _discard_new_objects(before)
+        raise ValueError("detail_source contains no mesh geometry")
+    if len(meshes) != 1:
+        _discard_new_objects(before)
+        raise ValueError("detail_source must contain exactly one mesh object, got %d" % len(meshes))
+    col = bpy.data.collections.get(DETAIL_TMP)
+    if col is None:
+        col = bpy.data.collections.new(DETAIL_TMP)
+        bpy.context.scene.collection.children.link(col)
+    ob = meshes[0]
+    for uc in list(ob.users_collection):
+        uc.objects.unlink(ob)
+    col.objects.link(ob)
+    return ob
+
+
+def _validate_detail_source(high, low_objs, cage):
+    """Reject mismatched high-poly geometry outright; nothing is repaired or reinterpreted."""
+    m = high.matrix_world
+    scale = m.to_scale()
+    if m.determinant() <= 0.0:
+        raise ValueError("detail_source is mirrored (negative determinant); export it unmirrored")
+    if any(abs(s - 1.0) > 1e-4 for s in scale):
+        raise ValueError("detail_source scale must be applied and 1.0, got (%s)"
+                         % ", ".join("%.5f" % s for s in scale))
+    hlo, hhi = _detail_bounds(high)
+    los = [_detail_bounds(o)[0] for o in low_objs]
+    his = [_detail_bounds(o)[1] for o in low_objs]
+    lo = [min(v[i] for v in los) for i in range(3)]
+    hi = [max(v[i] for v in his) for i in range(3)]
+    span = max(hi[i] - lo[i] for i in range(3))
+    if not (cage > 0.0) or cage != cage or cage in (float("inf"),):
+        raise ValueError("cage_extrusion must be a positive finite number, got %r" % (cage,))
+    if cage >= 0.1 * span:
+        raise ValueError("cage_extrusion %.4f is too large for this asset (max %.4f)"
+                         % (cage, 0.1 * span))
+    tol = max(4.0 * cage, 0.05 * span)
+    hc = [(hlo[i] + hhi[i]) / 2.0 for i in range(3)]
+    lc = [(lo[i] + hi[i]) / 2.0 for i in range(3)]
+    if max(abs(hc[i] - lc[i]) for i in range(3)) > max(cage, 0.02 * span):
+        raise ValueError("detail_source is not centred on the asset (offset %.4f)"
+                         % max(abs(hc[i] - lc[i]) for i in range(3)))
+    for i, axis in enumerate("xyz"):
+        if hlo[i] > lo[i] + cage or hhi[i] < hi[i] - cage:
+            raise ValueError("detail_source does not enclose the asset on %s "
+                             "(asset %.4f..%.4f, source %.4f..%.4f)"
+                             % (axis, lo[i], hi[i], hlo[i], hhi[i]))
+        if hlo[i] < lo[i] - tol or hhi[i] > hi[i] + tol:
+            raise ValueError("detail_source is too large on %s: source %.4f..%.4f vs asset %.4f..%.4f"
+                             % (axis, hlo[i], hhi[i], lo[i], hi[i]))
+
+
+def _transfer_normals(low, high, res, out_png, cage, margin=8):
+    """Bake the high-poly's tangent-space normals onto the low-poly in its finalized UV layout."""
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    sc.cycles.samples = max(4, min(16, int(sc.cycles.samples)))
+    sc.cycles.bake_type = "NORMAL"
+    b = sc.render.bake
+    b.use_selected_to_active = True
+    b.cage_extrusion = cage
+    b.max_ray_distance = cage * 4.0
+    b.margin = margin
+    b.use_clear = True
+    img = bpy.data.images.new(DETAIL_TMP + "_normal", res, res, alpha=False, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    nodes = []
+    for slot in low.material_slots:
+        mat = slot.material
+        if not mat or not mat.use_nodes:
+            continue
+        node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = img
+        mat.node_tree.nodes.active = node
+        nodes.append((mat, node))
+    if not nodes:
+        bpy.data.images.remove(img)
+        raise ValueError("detail transfer needs at least one node material on the low-poly")
+    try:
+        bpy.ops.object.select_all(action="DESELECT")
+        high.select_set(True)
+        low.select_set(True)
+        bpy.context.view_layer.objects.active = low
+        bpy.ops.object.bake(type="NORMAL", use_selected_to_active=True, cage_extrusion=cage,
+                            max_ray_distance=cage * 4.0, normal_space="TANGENT",
+                            margin=margin, use_clear=True)
+        img.filepath_raw = out_png
+        img.file_format = "PNG"
+        img.save()
+    finally:
+        for mat, node in nodes:
+            try:
+                mat.node_tree.nodes.remove(node)
+            except Exception:
+                pass
+        if img.name in bpy.data.images:
+            bpy.data.images.remove(img)
+    return out_png
+
+
+def _uv_coverage(ob, w, h, margin=8):
+    """Rasterize the object's UV triangles into a coverage mask dilated by the bake margin."""
+    import numpy as _np
+    mask = _np.zeros((h, w), dtype=bool)
+    me = ob.data
+    if not me.uv_layers:
+        return mask
+    uv = me.uv_layers.active.data
+    for poly in me.polygons:
+        pts = [uv[li].uv for li in poly.loop_indices]
+        if len(pts) < 3:
+            continue
+        for k in range(1, len(pts) - 1):
+            tri = (pts[0], pts[k], pts[k + 1])
+            xs = [p[0] * w for p in tri]
+            ys = [p[1] * h for p in tri]
+            x0 = max(0, int(math.floor(min(xs))))
+            x1 = min(w - 1, int(math.ceil(max(xs))))
+            y0 = max(0, int(math.floor(min(ys))))
+            y1 = min(h - 1, int(math.ceil(max(ys))))
+            if x1 < x0 or y1 < y0:
+                continue
+            gx, gy = _np.meshgrid(_np.arange(x0, x1 + 1) + 0.5, _np.arange(y0, y1 + 1) + 0.5)
+            d = ((ys[1] - ys[2]) * (xs[0] - xs[2]) + (xs[2] - xs[1]) * (ys[0] - ys[2]))
+            if abs(d) < 1e-12:
+                continue
+            a = ((ys[1] - ys[2]) * (gx - xs[2]) + (xs[2] - xs[1]) * (gy - ys[2])) / d
+            bq = ((ys[2] - ys[0]) * (gx - xs[2]) + (xs[0] - xs[2]) * (gy - ys[2])) / d
+            c = 1.0 - a - bq
+            inside = (a >= -1e-6) & (bq >= -1e-6) & (c >= -1e-6)
+            mask[y0:y1 + 1, x0:x1 + 1] |= inside
+    if margin > 0 and mask.any():
+        m = mask.copy()
+        for _ in range(int(margin)):
+            m2 = m.copy()
+            m2[1:, :] |= m[:-1, :]
+            m2[:-1, :] |= m[1:, :]
+            m2[:, 1:] |= m[:, :-1]
+            m2[:, :-1] |= m[:, 1:]
+            m = m2
+        mask = m
+    return mask
+
+
+def _read_image(path):
+    """Load a PNG as raw (h, w, 4) floats in Non-Color space."""
+    import numpy as _np
+    img = bpy.data.images.load(path)
+    try:
+        img.colorspace_settings.name = "Non-Color"
+        w, h = img.size
+        return _np.array(img.pixels[:], dtype=_np.float64).reshape(h, w, 4), w, h
+    finally:
+        bpy.data.images.remove(img)
+
+
+def _write_image(arr, path):
+    """Write an (h, w, 4) float array to PNG without colour management."""
+    h, w = arr.shape[:2]
+    img = bpy.data.images.new(DETAIL_TMP + "_out", w, h, alpha=False, float_buffer=False)
+    try:
+        img.colorspace_settings.name = "Non-Color"
+        img.pixels = arr.reshape(-1).tolist()
+        img.filepath_raw = path
+        img.file_format = "PNG"
+        img.save()
+    finally:
+        if img.name in bpy.data.images:
+            bpy.data.images.remove(img)
+
+
+def _blend_normals_udn(base_png, detail_png, out_png, coverage):
+    """UDN-compose two tangent-space maps inside the covered texels, neutral everywhere else."""
+    import numpy as _np
+    base, w, h = _read_image(base_png)
+    detail, dw, dh = _read_image(detail_png)
+    if (w, h) != (dw, dh):
+        raise ValueError("normal maps differ in size: %dx%d vs %dx%d" % (w, h, dw, dh))
+    if coverage.shape != (h, w):
+        raise ValueError("coverage mask does not match the bake resolution")
+    va = base[:, :, :3] * 2.0 - 1.0
+    vd = detail[:, :, :3] * 2.0 - 1.0
+    va /= _np.maximum(_np.linalg.norm(va, axis=2, keepdims=True), 1e-9)
+    vd /= _np.maximum(_np.linalg.norm(vd, axis=2, keepdims=True), 1e-9)
+    covered = int(coverage.sum())
+    if covered == 0:
+        raise ValueError("the asset has no UV coverage to compose against")
+    detail_dev = float(_np.linalg.norm(vd[:, :, :2], axis=2)[coverage].mean())
+    if detail_dev < 1e-3:
+        raise ValueError("detail_source produced no measurable surface detail (mean xy %.6f)"
+                         % detail_dev)
+    x = va[:, :, 0] + vd[:, :, 0]
+    y = va[:, :, 1] + vd[:, :, 1]
+    r = _np.sqrt(x * x + y * y)
+    over = r > 0.995
+    scale = _np.where(over, 0.995 / _np.maximum(r, 1e-9), 1.0)
+    x = x * scale
+    y = y * scale
+    z = _np.sqrt(_np.clip(1.0 - x * x - y * y, 0.0, 1.0))
+    out = base.copy()
+    out[:, :, 0] = x * 0.5 + 0.5
+    out[:, :, 1] = y * 0.5 + 0.5
+    out[:, :, 2] = z * 0.5 + 0.5
+    out[:, :, 3] = 1.0
+    neutral = ~coverage
+    out[neutral, 0] = 0.5
+    out[neutral, 1] = 0.5
+    out[neutral, 2] = 1.0
+    out[neutral, 3] = 1.0
+    _write_image(out, out_png)
+    return {"coverage_texels": covered, "coverage_pct": round(100.0 * covered / (w * h), 2),
+            "detail_deviation": round(detail_dev, 5),
+            "saturated_texels": int(over.sum())}
+
+
+def _validate_combined_normal(path, w, h, coverage):
+    """Check the composed map before it is allowed to replace the existing baked texture."""
+    import numpy as _np
+    arr, cw, ch = _read_image(path)
+    if (cw, ch) != (w, h):
+        raise ValueError("combined normal is %dx%d, expected %dx%d" % (cw, ch, w, h))
+    v = arr[:, :, :3] * 2.0 - 1.0
+    n = _np.linalg.norm(v, axis=2, keepdims=True)
+    if float(arr[:, :, 2].mean()) < 0.85:
+        raise ValueError("combined normal does not look tangent-space (mean Z %.3f)"
+                         % float(arr[:, :, 2].mean()))
+    covered = coverage & (n[:, :, 0] > 0.05)
+    moving = float((_np.linalg.norm(v[:, :, :2], axis=2)[coverage] > 0.02).mean())
+    if moving < 0.005:
+        raise ValueError("combined normal carries no surface detail (%.3f%% texels)" % (moving * 100))
+    outside = arr[~coverage]
+    if outside.size and float(_np.abs(outside[:, :3] - _np.array([0.5, 0.5, 1.0])).max()) > 0.01:
+        raise ValueError("uncovered atlas texels are not neutral")
+    return {"mean_z": round(float(arr[:, :, 2].mean()), 4),
+            "moving_pct": round(moving * 100.0, 2),
+            "covered_moving_texels": int(covered.sum())}
+
+
+def _compose_detail_normal(low, high, target_png, base_png, res, cage, margin, out_dir, prefix):
+    """Transfer, compose and validate; the target texture is replaced only after all three succeed."""
+    detail_png = os.path.join(out_dir, "%s_detail_tmp.png" % prefix)
+    combined_png = os.path.join(out_dir, "%s_combined_tmp.png" % prefix)
+    try:
+        coverage = _uv_coverage(low, res, res, margin)
+        _transfer_normals(low, high, res, detail_png, cage, margin)
+        stats = _blend_normals_udn(base_png, detail_png, combined_png, coverage)
+        stats.update(_validate_combined_normal(combined_png, res, res, coverage))
+        os.replace(combined_png, target_png)
+        return stats
+    finally:
+        for tmp in (detail_png, combined_png):
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
 def op_finalize(params):
     obs = _asset_meshes()
     if not obs:
@@ -3682,6 +4363,18 @@ def op_finalize(params):
     resolution = int(params.get("texture_resolution", 1024))
     channels = params.get("channels", ["albedo", "normal", "roughness"])
     with_collision = params.get("collision", "auto") == "auto"
+    detail_source = params.get("detail_source")
+    cage = 0.01
+    if detail_source and not params.get("bake", True):
+        raise ValueError("detail_source requires bake=true: the transfer composes onto the "
+                         "baked base normal")
+    if detail_source:
+        cage = float(params.get("cage_extrusion", 0.01))
+    if detail_source and "normal" not in channels:
+        raise ValueError("detail_source requires the normal channel")
+    if detail_source and len(obs) != 1:
+        raise ValueError("detail_source supports exactly one asset mesh object, got %d"
+                         % len(obs))
     out_dir = os.path.abspath(params.get("dir") or os.path.join(bpy.app.tempdir or "/tmp", "ultima3d_export", name))
     os.makedirs(out_dir, exist_ok=True)
 
@@ -3697,7 +4390,11 @@ def op_finalize(params):
     # second finalize cannot compound the reduction. Copies take the originals' object
     # and mesh names (originals renamed out of the way) so exported GLBs are unchanged.
     created = []
+    detail_ob = None
     try:
+        if detail_source:
+            detail_ob = _import_detail_source(detail_source)
+            _validate_detail_source(detail_ob, obs, cage)
         for ob in obs:
             if ob.data.shape_keys:
                 raise ValueError(f"finalize does not support shape keys (object {ob.name!r})")
@@ -3729,12 +4426,35 @@ def op_finalize(params):
 
         textures = {}
         baked_by_copy = {}
+        detail_stats = {}
         if params.get("bake", True):
             for ob in copies:
                 prefix = ob.name if len(obs) > 1 else name
-                baked = {ch: p for ch, p in
-                         _bake_textures(ob, resolution, channels, out_dir, prefix=prefix).items()
-                         if ch in channels}
+                normal_target = os.path.join(out_dir, f"{prefix}_normal.png")
+                backup = None
+                if detail_ob is not None and os.path.exists(normal_target):
+                    backup = normal_target + ".prev"
+                    shutil.copy2(normal_target, backup)
+                try:
+                    baked = {ch: p for ch, p in
+                             _bake_textures(ob, resolution, channels, out_dir, prefix=prefix).items()
+                             if ch in channels}
+                    if detail_ob is not None and "normal" in baked:
+                        # Every operation that mutates scene state during the transfer runs
+                        # inside this snapshot, so a detail finalize leaves exactly the state
+                        # a plain finalize leaves behind.
+                        with _BakeState():
+                            detail_stats = _compose_detail_normal(
+                                ob, detail_ob, baked["normal"], baked["normal"],
+                                resolution, cage, int(bpy.context.scene.render.bake.margin),
+                                out_dir, prefix)
+                except Exception:
+                    if backup is not None and os.path.exists(backup):
+                        os.replace(backup, normal_target)
+                    raise
+                else:
+                    if backup is not None and os.path.exists(backup):
+                        os.remove(backup)
                 for ch, p in baked.items():
                     textures[ch if len(obs) == 1 else f"{prefix}_{ch}"] = p
                 if baked:
@@ -3792,6 +4512,19 @@ def op_finalize(params):
                 paths["collision"] = p
                 bpy.data.objects.remove(col, do_unlink=True)
     finally:
+        if detail_ob is not None:
+            dcol = bpy.data.collections.get(DETAIL_TMP)
+            for ob in list(dcol.objects) if dcol else []:
+                mesh = ob.data
+                mats = [s.material for s in ob.material_slots if s.material]
+                bpy.data.objects.remove(ob, do_unlink=True)
+                if mesh is not None and mesh.users == 0:
+                    bpy.data.meshes.remove(mesh)
+                for mat in mats:
+                    if mat.users == 0 and mat.name in bpy.data.materials:
+                        bpy.data.materials.remove(mat)
+            if dcol is not None and not dcol.objects:
+                bpy.data.collections.remove(dcol)
         # clone objects first, then their zero-user mesh datablocks, then names back
         for rec in created:
             if rec["cp"] is not None:
@@ -3812,6 +4545,7 @@ def op_finalize(params):
         "objects": [o.name for o in obs],
         "materials": sorted({s.name for o in obs for s in o.data.materials if s}),
         "manifest": STATE["manifest"],
+        "detail": detail_stats,
         "textures": textures,
         "baked_materials": sorted(set(exported_materials)),
         "files": paths,
@@ -3953,27 +4687,96 @@ def op_rig(params):
             "weights_source": weights_source, "mesh": ob.name}
 
 
-def op_import_glb(params):
-    """Import a GLB into the (cleared) scene for round-trip verification."""
-    path = params.get("path")
-    if not path or not os.path.isfile(path):
+MAX_IMPORT_BYTES = 64 * 1024 * 1024
+
+
+def _import_source(params):
+    """Resolve and validate an import path: existing, non-empty .glb within the size cap."""
+    raw = params.get("path")
+    if not raw:
+        raise ValueError("path required")
+    path = os.path.abspath(os.path.expanduser(str(raw)))
+    if os.path.splitext(path)[1].lower() != ".glb":
+        raise ValueError(f"import accepts .glb only, got {os.path.splitext(path)[1] or 'no extension'!r}; "
+                         "export .glb from the authoring step")
+    if not os.path.isfile(path):
         raise ValueError(f"no such file: {path!r}")
-    before = len(bpy.data.objects)
-    # TEMPERANCE avoids the importer's BLENDER-heuristic bind-pose helper object
-    bpy.ops.import_scene.gltf(filepath=path, bone_heuristic="TEMPERANCE")
-    imported = list(bpy.data.objects)[before:]
+    size = os.path.getsize(path)
+    if size == 0:
+        raise ValueError(f"empty file: {path!r}")
+    if size > MAX_IMPORT_BYTES:
+        raise ValueError(f"file is {size} bytes; import limit is {MAX_IMPORT_BYTES}")
+    return path
+
+
+def _discard_new_objects(existing):
+    """Remove every object created since the attempt started, linked or not, plus orphaned data."""
+    for ob in list(bpy.data.objects):
+        if ob not in existing:
+            bpy.data.objects.remove(ob, do_unlink=True)
+    for block in (bpy.data.meshes, bpy.data.materials, bpy.data.images):
+        for x in list(block):
+            if x.users == 0:
+                block.remove(x)
+
+
+def op_import_glb(params):
+    """Import one GLB into an empty asset collection; a failed attempt leaves the scene untouched.
+
+    Geometry is kept exactly as authored unless prepare=True runs the pipeline's weld and
+    normal recalculation, which can merge coincident shells; a missing UV layer is always
+    generated, since that adds loops and never merges vertices.
+    """
+    path = _import_source(params)
+    if _asset_meshes():
+        raise ValueError("asset collection is not empty; call reset_scene before importing")
+    existing = set(bpy.data.objects)
+    try:
+        # TEMPERANCE avoids the importer's BLENDER-heuristic bind-pose helper object
+        bpy.ops.import_scene.gltf(filepath=path, bone_heuristic="TEMPERANCE")
+    except Exception:
+        _discard_new_objects(existing)
+        raise
+    imported = [o for o in bpy.data.objects if o not in existing]
     # belt and braces: remove importer helper leftovers (e.g. 'Icosphere') with no skin role
     for ob in list(imported):
         if ob.type == "MESH" and ob.name.startswith("Icosphere") and not ob.vertex_groups:
             bpy.data.objects.remove(ob, do_unlink=True)
             imported.remove(ob)
+    if not any(o.type == "MESH" for o in imported):
+        _discard_new_objects(existing)
+        raise ValueError("imported file contains no mesh geometry")
     # imported objects land in the scene; register meshes as the asset
     c = _col(make=True)
     for ob in imported:
         for uc in list(ob.users_collection):
             uc.objects.unlink(ob)
         c.objects.link(ob)
+    # Optional preparation is explicit: glTF splits vertices at UV/normal seams, and the
+    # weld also fuses coincident shells, so it never runs unless the caller asks for it.
+    prepare = bool(params.get("prepare", False))
+    for ob in [o for o in imported if o.type == "MESH"]:
+        if prepare:
+            bpy.ops.object.select_all(action="DESELECT")
+            ob.select_set(True)
+            bpy.context.view_layer.objects.active = ob
+            try:
+                bpy.ops.object.mode_set(mode="EDIT")
+                bpy.ops.mesh.select_all(action="SELECT")
+                bpy.ops.mesh.remove_doubles(threshold=1e-5)
+                bpy.ops.mesh.normals_make_consistent(inside=False)
+                bpy.ops.object.mode_set(mode="OBJECT")
+            except Exception:
+                pass
+        if not ob.data.uv_layers:
+            _uv_unwrap(ob)
+    # an import has no recipe or blueprint: nothing from an earlier build may survive it
+    STATE["asset_name"] = os.path.splitext(os.path.basename(path))[0]
+    STATE["recipe"] = None
+    STATE["blueprint"] = None
     STATE["manifest"] = None
+    STATE["ignored_params"] = {}
+    STATE["texture_fallbacks"] = []
     insp = op_inspect({})
     arm = next((o for o in c.objects if o.type == "ARMATURE"), None)
     insp["armature"] = arm.name if arm else None

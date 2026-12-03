@@ -110,6 +110,63 @@ async def main():
                   "body.radius" in (r.get("applied") or []) and r.get("applied") == ["body.radius"],
                   f"applied={r.get('applied')}")
 
+            print("\nstrict parameter validation (validate_asset):")
+            await call("reset_scene")
+            r, err, _ = await call("create_3d", {"recipe": {"body": {"builder": "box",
+                                                                    "size": [2, 1, 1],
+                                                                    "siz": [2, 1, 1]}},
+                                                 "name": "strict_bad"})
+            check("a dropped parameter appears in build warnings",
+                  any("siz" in w for w in (r.get("warnings") or [])),
+                  f"warnings={r.get('warnings')}")
+            v, _, _ = await call("validate_asset", {})
+            fails = [c["check"] for c in (v.get("checks") or []) if not c["pass"]]
+            check("validate_asset fails params_respected by default",
+                  "params_respected" in fails, f"failed={fails}")
+            v, _, _ = await call("validate_asset", {"allow_ignored_params": True})
+            fails = [c["check"] for c in (v.get("checks") or []) if not c["pass"]]
+            check("allow_ignored_params=True accepts the degraded build",
+                  "params_respected" not in fails, f"failed={fails}")
+
+            # A valid nested recipe (builder params + material dict) must not be flagged:
+            # material keys are consumed by the compiler, not swallowed by the builder.
+            await call("reset_scene")
+            r, err, _ = await call("create_3d", {"recipe": {"body": {
+                "builder": "sphere", "segments": 24,
+                "material": {"name": "m_stone", "color": [0.2, 0.2, 0.2], "roughness": 0.5,
+                             "texture": "stone", "tex_scale": 2.0, "tex_blend": 0.6,
+                             "tex_seed": 3}}}, "name": "strict_good"})
+            check("a fully valid nested recipe reports no warnings",
+                  not err and not (r.get("warnings") or []) and r.get("ignored_params") == {},
+                  f"warnings={r.get('warnings')} ignored={r.get('ignored_params')}")
+            v, _, _ = await call("validate_asset", {})
+            fails = [c["check"] for c in (v.get("checks") or []) if not c["pass"]]
+            check("validate_asset passes params_respected for a clean build",
+                  "params_respected" not in fails, f"failed={fails}")
+
+            # An unknown texture preset is a dropped input too: it must not look applied.
+            r, err, _ = await call("create_3d", {"recipe": {"body": {
+                "builder": "box", "size": [1, 1, 1],
+                "material": {"name": "m_bogus", "color": [0.2, 0.2, 0.2],
+                             "texture": "dragon_scales"}}}, "name": "bad_preset"})
+            check("an unknown texture preset is warned about",
+                  any("dragon_scales" in w for w in (r.get("warnings") or [])),
+                  f"warnings={r.get('warnings')}")
+            v, _, _ = await call("validate_asset", {})
+            fails = [c["check"] for c in (v.get("checks") or []) if not c["pass"]]
+            check("an unknown texture preset fails params_respected",
+                  "params_respected" in fails, f"failed={fails}")
+
+            # The new extrusion knobs must be accepted, not swallowed.
+            r, err, _ = await call("create_3d", {"recipe": {"body": {
+                "builder": "extrusion", "depth": 0.22, "bevel": 0.02,
+                "bevel_segments": 3, "subdivision": 1,
+                "profile2d": [[0, 0], [0.6, 0], [0.6, 0.4], [0.1, 0.55], [0, 0.4]]}},
+                "name": "ext_knobs"})
+            check("extrusion accepts bevel/subdivision without ignoring them",
+                  not err and r.get("ignored_params") == {},
+                  f"ignored={r.get('ignored_params')}")
+
 
 asyncio.run(main())
 

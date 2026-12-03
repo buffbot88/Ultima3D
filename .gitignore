@@ -8,4 +8,5 @@ __pycache__/
 /tmp
 /state
 node_modules/
+*.egg-info/
 /tmp

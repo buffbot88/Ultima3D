@@ -1,9 +1,9 @@
 # Ultima3D Dashboard (Electron)
 
-Control surface for the Ultima3D skill platform: daemon lifecycle, backend
-module toggles, and managed-skill enable/update — plus a system-tray icon
-that shows green when the daemon is idle, orange while a job runs, gray when
-the daemon is down.
+Control surface for the Ultima3D skill platform: daemon lifecycle, the
+searchable tool list, backend module toggles, and managed-skill
+enable/update — plus a system-tray icon that shows green when the daemon is
+idle, orange while a job runs, gray when the daemon is down.
 
 ## Run
 
@@ -37,16 +37,24 @@ and the Ultima3D checkout one directory up (the daemon runs
 
 ## Layout
 
-- `main.js` — daemon child lifecycle, 5s `/status` poll, tray, IPC handlers.
+- `main.js` — daemon child lifecycle, 5s `/status` poll, tray, IPC handlers,
+  window geometry restored from `<userData>/window-state.json` (positions that
+  no longer land on a display are dropped).
 - `preload.js` — the only renderer bridge (`window.dash`); the UI never
   touches node APIs or the network directly.
 - `daemon-client.js` — pure-node loopback HTTP client. Self-test without a
   display: start any daemon, then `node daemon-client.js [port]`.
-- `renderer/` — plain HTML/JS UI (Daemon / Modules / Skills tabs).
+- `renderer/` — plain HTML/JS/CSS UI (Daemon / Modules / Tools / Skills tabs).
+  The active tab is remembered in `localStorage`.
 - `icons/` — tray PNGs; regenerate with `python icons/generate_icons.py`.
 
 ## Behaviour notes
 
+- The **Tools** tab reads `/tools` and shows each tool's name plus the first
+  line of its docstring; the daemon skips leading blank lines, so no tool
+  lands in the list without a description.
+- The dashboard reopens on the tab you last used, at the window position and
+  size you left it.
 - Module toggles write `state/config.json` and take effect on daemon
   restart (the Modules tab says so; the Daemon tab has the Restart button).
   Procedural calls are refused while disabled; import-gated modules

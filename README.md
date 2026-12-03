@@ -5,17 +5,19 @@
 > validated, textured **GLB** with LODs, collision hull and baked PBR — built in
 > headless Blender, rendered for your eyes, refined parametrically until it looks right.
 
-[![version](https://img.shields.io/badge/version-v11.0.0-blue)](pyproject.toml)
+[![version](https://img.shields.io/badge/version-v14.0.0-blue)](pyproject.toml)
 [![blender](https://img.shields.io/badge/blender-5.2_LTS-orange)](https://www.blender.org)
 [![python](https://img.shields.io/badge/python-3.10%2B-green)](https://www.python.org)
 [![license](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-Windows_10%2F11-blue)](https://github.com/buffbot88/Ultima3D)
 
-**v11 is the skill-hosting platform release:** a skill registry + updater
-(`ultima3d`, `ponytail`, `pullstack`, `brain`), enable/disable toggles for every
-backend module, and an **Electron dashboard** that pops up when Ultima3D boots,
-lives in your system tray (🟢 idle · 🟠 busy · ⚪ down), and drives the whole
-thing — daemon lifecycle, modules, skills — from three tabs.
+**v14 is the modelling-and-control release:** a `loft` builder that sweeps
+closed profiles along a parallel-transported centreline, `import_asset` for GLBs
+authored elsewhere, marble and vein controls in the procedural texture library,
+and an **Electron dashboard** that pops up when Ultima3D boots, lives in your
+system tray (🟢 idle · 🟠 busy · ⚪ down), and drives the whole thing — daemon
+lifecycle, modules, skills and a searchable browser of all 66 tools — from four
+tabs.
 
 ```text
 You / LLM director (Freebuff skill → loopback daemon on 127.0.0.1:8791)
@@ -40,7 +42,7 @@ saved recipe. Nothing ships that wasn't measured in `bpy`.
   [Modules](#-modules) · [Tray](#-tray)
 - [Run & CLI](#%EF%B8%8F-run--cli) · [Session budget](#session-budget) ·
   [Where outputs go](#-where-outputs-go)
-- [Tools](#-tools) · [Builders](#-builders-36) · [Vistas](#-vistas) ·
+- [Tools](#-tools) · [Builders](#-builders-37) · [Vistas](#-vistas) ·
   [Textures](#-procedural-textures) · [GIMP](#-gimp)
 - [Blueprints](#-blueprint-contract-v1) · [Rigging](#-rigging) ·
   [Validation](#-validation) · [Output contract](#-output-contract)
@@ -81,9 +83,13 @@ from source; starting Ultima3D any other way opens it automatically.
 |---|---|
 | **Daemon** | Start / Stop / **Restart** the daemon, session-budget readout, open-output-folder button |
 | **Modules** | Toggle cards for `procedural`, `live`, `gimp`, `godot` — one-click daemon restart applies them |
+| **Tools** | Searchable list of all 66 registered tools (name + first docstring line), filtered as you type |
 | **Skills** | Enable/disable each skill, version pins, **Update / Update-all** with log output |
 
-Window behavior: opens on boot, **minimizes and closes to the tray** instead of
+Window behavior: opens on boot, reopens on the tab you last used and at the
+position/size you left it (tab in renderer localStorage, geometry in
+`<userData>/window-state.json`; a saved position that no longer lands on any
+display is ignored), **minimizes and closes to the tray** instead of
 quitting. Right-click the tray icon for Show / Start / Restart / Stop / Quit;
 double-click restores. Single instance — a second launch just focuses the window.
 
@@ -111,7 +117,7 @@ npm start                     # dashboard + its own daemon child
 
 | Skill | Kind | Source | State |
 |---|---|---|---|
-| `ultima3d` | local | this repo (v11) | always on |
+| `ultima3d` | local | this repo (v14) | always on |
 | `ponytail` | git | `DietrichGebert/ponytail` (MIT) | vendored sparse checkout, pinned |
 | `pullstack` | git | `VenTheZone/pullstack` (MIT) | vendored sparse checkout, pinned |
 | `brain` | manual-node | joshtified starter kit | ships as a slot — drop the starter files into `skills/brain/` to light it up (stays disabled until then) |
@@ -165,7 +171,7 @@ backdrop at runtime.
 
 ```bash
 python -m ultima3d.skill call <tool> '<json>'   # one tool call (boots daemon+dashboard first time)
-python -m ultima3d.skill tools                  # all 65 tools
+python -m ultima3d.skill tools                  # all 66 tools
 python -m ultima3d.skill status                 # daemon + session budget
 python -m ultima3d.skill stop                  # stop daemon + Blender worker
 python -m ultima3d.server                      # stdio MCP (what an MCP client launches)
@@ -199,20 +205,20 @@ project). Run from your game/project folder, not from this checkout.
 
 ## 🛠️ Tools
 
-All **65 tools + 1 prompt** (`asset_creation_strategy`) on the one server,
-over stdio MCP or the daemon — 18 procedural/pipeline, 36 live-Blender
+All **66 tools + 1 prompt** (`asset_creation_strategy`) on the one server,
+over stdio MCP or the daemon — 19 procedural/pipeline, 36 live-Blender
 (incl. BlenderKit: search + preview + import free models/materials/HDRs),
 6 Godot, 5 GIMP:
 
 | Tool | Purpose |
 |---|---|
-| `create_3d(recipe, name, blueprint)` | Build from a parametric recipe (36 builders) + optional design blueprint |
+| `create_3d(recipe, name, blueprint)` | Build from a parametric recipe (37 builders) + optional design blueprint |
 | `compile_blueprint(blueprint)` | Validate a v1 blueprint and compile it to recipe nodes + warnings |
 | `refine_asset(params)` | `{"changes": {"roof.height": 0.55}}` patches params, or `{"recipe": {...}}` replaces wholesale |
 | `set_geometry(builder, node_name, params)` | Add one node to the current recipe and rebuild |
 | `inspect_asset()` | Machine facts: triangles, dimensions, materials, UVs, modifiers, recipe, blueprint |
 | `render_asset(views, resolution)` | `front, back, left, right, front_34, back_34, top, wire` — returned for vision evaluation |
-| `set_material(...)` | PBR material + optional procedural texture preset (12 presets: wood, bark, stone, mossy, grass, worn/brushed metal, fabric, plaster, concrete, leather, soil) |
+| `set_material(...)` | PBR material + optional procedural texture preset (13 presets: wood, bark, stone, mossy, grass, worn/brushed metal, fabric, plaster, concrete, leather, soil, marble) |
 | `validate_asset(triangle_budget)` | 7 machine checks (see below) |
 | `check_assertions(assertions, materials)` | Part count, ratios, symmetry, color coverage over renders; unmeasurable → `manual` |
 | `finalize_asset(...)` | Clean → UV → decimate → bake → LODs → collision → GLB + `asset.json` |
@@ -220,6 +226,7 @@ over stdio MCP or the daemon — 18 procedural/pipeline, 36 live-Blender
 | `save_recipe(path)` / `load_recipe(path, rebuild)` | Editable, replayable generation history (JSON) |
 | `ultima3d_status()` | Worker health: Blender version, liveness |
 | `reset_scene()` | Clear the scene and forget the current recipe/blueprint |
+| `import_asset(path, prepare=False)` | Load a `.glb` authored elsewhere (sculpted, external tool) into an empty asset collection; refuses to merge, rolls back a failed import, keeps geometry as authored unless `prepare=True` (welds, can merge coincident shells) |
 | `ultima3d_status_all`, `export_asset_to_godot`, `review_asset_loop` | Pipeline: status fan-out, GLB handoff, validate+critic review gate |
 
 `finalize_asset` defaults: `triangle_budget=8000`, `collision="auto"`,
@@ -228,12 +235,12 @@ over stdio MCP or the daemon — 18 procedural/pipeline, 36 live-Blender
 recipe node registers the objects it created, so downstream ops act on the whole
 asset; there is no "primary object".
 
-## 🧱 Builders (36)
+## 🧱 Builders (37)
 
 The recipe vocabulary — verified to build on Blender 5.2:
 
 `box, rounded_box, cylinder, tapered_cylinder, sphere, torus, arch, panel, pipe,
-curve, extrusion, lathe, rock, beam, barrel, crate, roof, window, door, stairs,
+curve, extrusion, lathe, loft, rock, beam, barrel, crate, roof, window, door, stairs,
 column, wall, fence, tree, foliage_cluster, weapon_blade, weapon_handle, text,
 terrain, scatter, skydome, stone_kerb, flower_bed, courier_statue, bench,
 lantern_post`
@@ -241,9 +248,17 @@ lantern_post`
 Under them sit 17 deterministic low-level constructors, including `boolean_cut`,
 `array` and `radial_array` (object references, so not recipe-addressable). Above
 them sit `build_*` composites like `build_roof` (solidified extrusion) and
-`build_barrel` (lathe plus hoops). Misspelled params don't silently vanish — the
-build reports them as `ignored_params`; check that list ("built" ≠ "accepted
-what you asked for"). Clover Village set: `flower_bed` (domed soil, clover,
+`build_barrel` (lathe plus hoops). `extrusion` takes `bevel`, `bevel_segments`,
+`subdivision` and `smooth` so a flat profile can be rounded into a solid.
+`loft` sweeps a sequence of closed 2D profiles along a centreline, so a form can
+taper, widen and curve in three dimensions (`sections` of `center` / `profile` /
+optional `scale` / `roll`, plus `cap_ends`). Frames are parallel-transported, so
+a curved centreline cannot twist the cross-sections; mismatched vertex counts,
+degenerate profiles, non-positive scales and centrelines that double back are
+refused with a named error rather than built into broken geometry.
+Misspelled params don't silently vanish: the build reports them as
+`ignored_params` plus human-readable `warnings`, and `validate_asset` fails its
+`params_respected` check unless `allow_ignored_params=True` is passed. Clover Village set: `flower_bed` (domed soil, clover,
 rosettes, colour-grouped blooms), `courier_statue` (seated rabbit-courier focal
 piece), `bench`, `lantern_post`, `stone_kerb` (raised bed boundary with
 per-course continuity checks).
@@ -289,14 +304,22 @@ a large base pattern and drives color, roughness, and bump from the mix.
 | `brushed_metal` | stretched Noise streaks, metallic | appliances, rails, trim |
 | `leather` | Voronoi cells broken by Noise | chairs, straps, bags |
 | `soil` | two-tone Noise + strong Bump | garden beds, terrain patches |
+| `marble` | noise-warped Voronoi cell edges: thin veins over a black field, adjustable tone | stone pieces, plinths, chess sets |
 
 Every preset now layers fine grain over its base pattern and drives both
 roughness and bump from the mix, so light breaks up across the surface
 instead of sitting flat like a prototype paint job.
 
-`tex_scale` tiles, `tex_blend` shifts the ramp midpoint, `tex_seed` varies the
-mapping. Unknown names warn and fall back to flat color. Chains survive baking
-(`tests/texture_test.py`).
+`tex_scale` tiles, `tex_blend` (0–1) sets vein width on marble, `tex_seed` varies the
+mapping, `tex_veins` (0–1, marble only) re-lays the vein field, `tex_vein_tone`
+(0–1, marble only, default 0.35) sets vein brightness, and `tex_vein_color`
+(linear RGB) with `tex_vein_mix` (0–1) picks the vein hue — so the same preset makes
+black stone with gold veins or gold metal with black veins. `make_texture(...,
+albedo_lo=..., albedo_hi=..., vein_contrast=0.0)` applies the same idea to the tileable
+raster trio. `vein_contrast` (0.0-1.0, default 0.0) smoothsteps the field towards a deep
+base and saturated vein cores; it reshapes the albedo only, so roughness and normal stay
+byte-identical for any value, and 0.0 reproduces the original atlas exactly. Unknown names warn, fall back to flat color, and now fail
+`params_respected` in validation. Chains survive baking (`tests/texture_test.py`).
 
 ## 🖨️ GIMP
 
@@ -306,6 +329,14 @@ GIMP ships a real CLI, so calls complete or fail loudly instead of wedging:
 
 - `gimp_make_texture(preset, size, seed)` — stdlib-only seamless
   albedo/rough/normal trios under `output/textures/`; same seed → identical bytes.
+
+Baked albedo and metallic come from an emission bake, not Cycles' DIFFUSE colour pass:
+a metal has no diffuse lobe, so that pass returns black and a metallic GLB used to
+export with a black base colour (rendering black in three.js and every other viewer).
+Procedural material export now reproduces the render for metals too
+(`tests/metal_bake_test.py`). Exported normals are smoothed on the finished mesh with a
+60° crease angle, because the glTF exporter ignores shading node groups
+(`tests/shading_test.py`).
 - `gimp_status()` — exe found (GIMP 3 preferred), `--version`, Script-Fu
   reachability, presets. Every probe bounded, never hangs.
 - `gimp_exec(script)` / `gimp_create_image(...)` / `gimp_run_script(...)` —
@@ -449,9 +480,9 @@ whichever density knobs a builder accepts; explicit params always win; per-node
 
 ```text
 dashboard/               Electron app: main.js (daemon child, tray, IPC), daemon-client.js
-                         (loopback HTTP), preload.js, renderer/ (Daemon/Modules/Skills),
+                         (loopback HTTP), preload.js, renderer/ (Daemon/Modules/Tools/Skills),
                          icons/ (tray PNGs, generatable via icons/generate_icons.py)
-ultima3d/                Python host: server.py (18 tools), skills.py (registry+updater),
+ultima3d/                Python host: server.py (19 tools), skills.py (registry+updater),
                          config.py (module/skill flags), daemon.py (loopback JSON),
                          skill.py (shell bridge), live/ (32), godot/ (6), gimp/ (5),
                          session.py (40-min budget), tray.py (headless tray fallback)
@@ -473,7 +504,7 @@ output/                  YOUR renders/exports when invoking from this checkout
 
 A plain `git clone` is all you need — no submodules (vendored skills are plain
 files; the updater re-clones on demand). GitHub CI builds the Rust workspace
-and runs `cargo test`, plus a Python-host job (65-tool parity, session budget,
+and runs `cargo test`, plus a Python-host job (66-tool parity, session budget,
 skill package, daemon round-trip; no Blender/Godot required). Releases are cut
 from `v*` tags with both Windows binaries attached. The live tools were ported
 from [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender); upstream
@@ -559,10 +590,19 @@ of geometry.
   foliage_cluster + stone_kerb with spec and colour diagnostic.
 - **v10** — Clover Village set: flower_bed, courier_statue, bench,
   lantern_post, stone_kerb ring; SKILL.md documents all builders.
-- **v11 (this tree)** — skill-hosting platform: registry + updater for
+- **v11** — skill-hosting platform: registry + updater for
   ultima3d/ponytail/pullstack/brain, module/skill toggles via daemon or CLI,
   Electron dashboard (npm start, tray 🟢/🟠/⚪, Modules/Skills/Daemon tabs),
   boot-to-dashboard with headless opt-out, invoker-directory output isolation.
+- **v12** — BlenderKit integration: search, preview and import of free models,
+  materials and HDRs from the live-Blender backend.
+- **v13** — procedural material library (12 presets) and studio render lighting,
+  so a preset reads as a material instead of a flat colour.
+- **v14 (this tree)** — loft builder (swept profiles on a parallel-transported
+  centreline), `import_asset` for externally authored GLBs, marble preset with
+  vein density/tone/colour controls, `params_respected` validation backed by
+  named refusals and warnings, restyled dark dashboard with a searchable
+  **Tools** tab, and remembered tab + window geometry.
 
 ## ⚠️ Known limitations
 

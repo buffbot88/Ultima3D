@@ -6,8 +6,9 @@ editor tools (ultima3d.godot), and GIMP tools (ultima3d.gimp).
 Backends degrade gracefully offline.
 
 Config via env:
-    ULTIMA3D_BLENDER   path to blender executable
-                      (default: C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe)
+    ULTIMA3D_BLENDER   path to blender executable (default: the newest Blender
+                      installed under C:\\Program Files\\Blender Foundation, then
+                      `blender` on PATH)
     ULTIMA3D_OUT       output directory for renders/exports
                       (default: ./output under the directory you invoked from —
                       your project — never the Ultima3D checkout; the skill CLI
@@ -28,6 +29,8 @@ import collections
 import json
 import os
 import queue
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -121,10 +124,27 @@ _HERE = Path(__file__).resolve().parent
 # v0.6 moved the geometry worker to blender/worker.py; it still runs inside Blender.
 WORKER = Path(os.environ.get("ULTIMA3D_WORKER", _HERE.parent / "blender" / "worker.py"))
 
-BLENDER = os.environ.get(
-    "ULTIMA3D_BLENDER",
-    r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe",
-)
+# Historical default, kept as the last resort so the not-found error still
+# names a concrete path and the fix that works.
+_BLENDER_FALLBACK = r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
+
+
+def _default_blender() -> str:
+    """Blender to use when ULTIMA3D_BLENDER is unset: newest installed, then PATH."""
+    root = Path(r"C:\Program Files\Blender Foundation")
+    if root.is_dir():
+        installed = []
+        for entry in root.iterdir():
+            version = re.search(r"(\d+(?:\.\d+)*)", entry.name)
+            exe = entry / "blender.exe"
+            if version and exe.is_file():
+                installed.append((tuple(int(p) for p in version.group(1).split(".")), exe))
+        if installed:
+            return str(max(installed, key=lambda item: item[0])[1])
+    return shutil.which("blender") or _BLENDER_FALLBACK
+
+
+BLENDER = os.environ.get("ULTIMA3D_BLENDER") or _default_blender()
 OUT_DIR = Path(os.environ.get("ULTIMA3D_OUT", Path.cwd() / "output"))
 CALL_TIMEOUT = float(os.environ.get("ULTIMA3D_CALL_TIMEOUT", "600"))
 # Startup is handshaked with its own short deadline: a worker that never answers
@@ -327,7 +347,11 @@ def create_3d(
     terrain, scatter, skydome (vistas: scatter stamps an earlier node across a
     terrain node by name; skydome is render-only backdrop, excluded from validate/export).
     Recipe materials accept an optional procedural `texture` preset (wood_grain,     bark, stone, mossy, grass_blend, worn_metal, fabric, plaster, concrete,
-     brushed_metal, leather, soil) with tex_scale/tex_blend/tex_seed.
+     brushed_metal, leather, soil, marble) with tex_scale/tex_blend/tex_seed; marble
+     also takes tex_veins (0-1 vein density), tex_vein_tone (0-1 vein brightness),
+     tex_vein_color (linear RGB, e.g. gold) and tex_vein_mix (0-1 how far to that colour).
+     `extrusion` takes bevel,
+     bevel_segments, subdivision and smooth to round a flat profile into a solid.
 
     Blueprint follows the asset_blueprint v1 contract in README (kept with the asset for its lifecycle).
     Returns created nodes + triangle count. Afterwards use render_asset to inspect visually.
@@ -412,17 +436,24 @@ def set_material(name: str, color: list[float] | None = None,
                  roughness: float | None = None, metallic: float | None = None,
                  object: str | None = None, texture: str | None = None,
                  tex_scale: float = 3.0, tex_blend: float = 0.5,
-                 tex_seed: int = 0) -> str:
+                 tex_seed: int = 0, tex_veins: float = 0.5,
+                 tex_vein_tone: float = 0.35,
+                 tex_vein_color: list[float] | None = None,
+                 tex_vein_mix: float = 0.45) -> str:
     """Apply a PBR material to the asset (or a named object). color = [r,g,b] 0-1.
 
     texture names a procedural preset (wood_grain, bark, stone, mossy,     grass_blend, worn_metal, fabric, plaster, concrete, brushed_metal,
-     leather, soil); tex_scale/tex_blend/tex_seed tune it. Unknown
-    names fall back to flat color. Recipe materials accept the same keys.
+     leather, soil, marble); tex_scale/tex_blend/tex_seed tune it and
+    tex_veins sets vein density for marble, tex_vein_tone its brightness, and
+    tex_vein_color/tex_vein_mix its hue, all independently of each other. Unknown names fall back to flat
+    color and fail validation. Recipe materials accept the same keys.
     """
     return json.dumps(_w.call("set_material", {
         "name": name, "color": color, "roughness": roughness,
         "metallic": metallic, "object": object, "texture": texture,
-        "tex_scale": tex_scale, "tex_blend": tex_blend, "tex_seed": tex_seed}))
+        "tex_scale": tex_scale, "tex_blend": tex_blend, "tex_seed": tex_seed,
+        "tex_veins": tex_veins, "tex_vein_tone": tex_vein_tone,
+        "tex_vein_color": tex_vein_color, "tex_vein_mix": tex_vein_mix}))
 
 
 @mcp.tool()
@@ -436,9 +467,15 @@ def set_geometry(builder: str, node_name: str, params: dict | None = None) -> st
 
 
 @mcp.tool()
-def validate_asset(triangle_budget: int = 8000) -> str:
-    """Machine-checked validation: duplicates, zero-area faces, budget, UVs, materials, scale, manifoldness."""
-    return json.dumps(_w.call("validate", {"triangle_budget": triangle_budget}))
+def validate_asset(triangle_budget: int = 8000,
+                   allow_ignored_params: bool = False) -> str:
+    """Machine-checked validation: duplicates, zero-area faces, budget, UVs, materials, scale, manifoldness, parameters.
+
+    params_respected fails when the last build dropped a recipe parameter or a texture
+    preset fell back to flat colour; pass allow_ignored_params=True to accept that.
+    """
+    return json.dumps(_w.call("validate", {"triangle_budget": triangle_budget,
+                                           "allow_ignored_params": allow_ignored_params}))
 
 
 @mcp.tool()
@@ -510,6 +547,16 @@ def ultima3d_status() -> str:
 def reset_scene() -> str:
     """Clear the Blender scene and forget the current recipe/blueprint."""
     return json.dumps(_w.call("clear", {}))
+
+
+@mcp.tool()
+def import_asset(path: str, prepare: bool = False) -> str:
+    """Load a .glb authored elsewhere into an empty asset collection for inspect/validate/finalize.
+
+    Geometry is kept as authored unless prepare=True, which runs the pipeline's weld and
+    normal recalculation and can merge coincident shells; call reset_scene first.
+    """
+    return json.dumps(_w.call("import_glb", {"path": path, "prepare": prepare}))
 
 
 # ---------------------------------------------------------------------------

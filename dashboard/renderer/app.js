@@ -7,18 +7,21 @@ function log(msg) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+function activateTab(name) {
+  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach((s) => s.classList.toggle('active', s.id === `tab-${name}`));
+  localStorage.setItem('dash.tab', name);
+  if (name === 'tools') refreshTools();
+}
+
 document.querySelectorAll('nav button').forEach((b) => {
-  b.addEventListener('click', () => {
-    document.querySelectorAll('nav button').forEach((x) => x.classList.remove('active'));
-    document.querySelectorAll('.tab').forEach((x) => x.classList.remove('active'));
-    b.classList.add('active');
-    document.getElementById(`tab-${b.dataset.tab}`).classList.add('active');
-  });
+  b.addEventListener('click', () => activateTab(b.dataset.tab));
 });
+activateTab(localStorage.getItem('dash.tab') || 'daemon');
 
 function setDot(state, text) {
-  const dot = document.getElementById('daemon-dot');
-  dot.className = `dot ${state}`;
+  document.getElementById('daemon-dot').className = `dot ${state}`;
+  document.getElementById('status-chip').className = `chip ${state}`;
   document.getElementById('daemon-text').textContent = text;
 }
 
@@ -28,18 +31,44 @@ window.dash.onTray((state) => {
   else setDot('off', 'daemon off');
 });
 
+function fmtDur(seconds) {
+  const total = Math.max(0, Math.round(seconds || 0));
+  const m = Math.floor(total / 60);
+  return m ? `${m}m ${total % 60}s` : `${total}s`;
+}
+
 async function refreshStatus() {
   const s = await window.dash.status();
-  if (!s || s.ok === false) { setDot('off', 'daemon off'); return; }
+  const card = document.getElementById('status-card');
+  if (!s || s.ok === false) {
+    setDot('off', 'offline');
+    card.innerHTML = `<h3>Daemon offline</h3>
+      <p class="muted">Nothing answering on 127.0.0.1:8791. Press Start to boot it.</p>`;
+    return;
+  }
   setDot(s.busy ? 'busy' : 'idle', s.busy ? 'busy — job running' : 'idle');
   const sess = s.session || {};
-  document.getElementById('status-card').innerHTML =
-    `<h3>Daemon</h3>
-     <p>Tools registered: <b>${s.tools}</b> · busy: <b>${s.busy}</b></p>
-     <p class="meta">session: ${sess.elapsed_seconds ?? '?'}s elapsed, ` +
-    `${sess.remaining_seconds ?? '?'}s remaining (limit ${sess.limit_minutes ?? '?'} min)</p>
-     <p class="meta">modules loaded: ${Object.entries((s.modules || {}).loaded || {})
-       .map(([k, v]) => `${k}:${v ? 'on' : 'off'}`).join(' ')}</p>`;
+  const limit = sess.limit_minutes ?? 40;
+  const remaining = Math.max(0, sess.remaining_seconds ?? 0);
+  const pct = Math.min(100, (remaining / (limit * 60)) * 100);
+  const loaded = Object.entries((s.modules || {}).loaded || {});
+  const on = loaded.filter(([, v]) => v).map(([k]) => k);
+  card.innerHTML = `
+    <div class="hero-head">
+      <div>
+        <span class="eyebrow">Daemon</span>
+        <h2>${s.busy ? 'Working' : 'Ready'}</h2>
+      </div>
+      <span class="chip ${s.busy ? 'busy' : 'ok'}">${s.busy ? 'job running' : 'accepting calls'}</span>
+    </div>
+    <div class="stats">
+      <div class="stat"><span class="k">Tools</span><b>${s.tools ?? '—'}</b></div>
+      <div class="stat"><span class="k">Modules on</span><b>${on.length}/${loaded.length || '—'}</b></div>
+      <div class="stat"><span class="k">Session left</span><b>${fmtDur(remaining)}</b></div>
+      <div class="stat"><span class="k">Elapsed</span><b>${fmtDur(sess.elapsed_seconds)}</b></div>
+    </div>
+    <div class="bar" title="session budget"><i style="width:${pct.toFixed(1)}%"></i></div>
+    <p class="meta">budget ${limit} min per run · loaded: ${on.join(', ') || 'none'}</p>`;
 }
 
 async function refreshModules() {
@@ -101,7 +130,36 @@ async function refreshSkills() {
   }
 }
 
-async function refreshAll() { await refreshStatus(); await refreshModules(); await refreshSkills(); }
+let toolCache = [];
+
+function renderTools() {
+  const q = document.getElementById('tool-search').value.trim().toLowerCase();
+  const hits = toolCache.filter((t) =>
+    !q || t.name.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q));
+  document.getElementById('tool-count').textContent =
+    `${hits.length} of ${toolCache.length} tools`;
+  document.getElementById('tool-list').innerHTML = hits.length
+    ? hits.map((t) => `<div class="card tool"><h3>${t.name}</h3>${t.description ? `<p class="meta">${t.description}</p>` : ''}</div>`).join('')
+    : '<div class="card"><p class="muted">No tool matches that search.</p></div>';
+}
+
+async function refreshTools() {
+  const r = await window.dash.tools();
+  if (!r || r.ok === false) {
+    document.getElementById('tool-list').innerHTML =
+      '<div class="card"><p class="muted">Daemon unreachable.</p></div>';
+    return;
+  }
+  toolCache = r.tools || [];
+  renderTools();
+}
+
+document.getElementById('tool-search').addEventListener('input', renderTools);
+document.getElementById('btn-tools-refresh').addEventListener('click', refreshTools);
+
+async function refreshAll() {
+  await refreshStatus(); await refreshModules(); await refreshSkills(); await refreshTools();
+}
 
 document.getElementById('btn-start').addEventListener('click', async () => {
   log('starting daemon…'); const r = await window.dash.daemon('start'); log(JSON.stringify(r)); refreshAll();

@@ -39,10 +39,17 @@ python -m ultima3d.skill call <tool> '<json-args>'
 
 - The first call starts a loopback daemon (`127.0.0.1:8791`) that owns the Blender worker, so the
   scene, recipe and blueprint **persist between calls**. Do not spawn Blender yourself.
-- `python -m ultima3d.skill tools` lists all 65 tools with one-line descriptions.
+- `python -m ultima3d.skill tools` lists all 66 tools with one-line descriptions.
 - `python -m ultima3d.skill status` shows the daemon, the tool count and the session budget.
 - `python -m ultima3d.skill stop` stops the daemon and the Blender worker.
 - Long JSON also works from a file: `--args-file args.json`, or piped on stdin.
+- Geometry authored outside the builders (a headless sculpt script, another tool) enters the
+  pipeline with `import_asset(path, prepare=False)`: it takes a `.glb` only, requires an empty
+  asset collection (`reset_scene` first), rolls back a failed import, and forgets any earlier
+  recipe. Geometry is kept as authored; a missing UV layer is generated. `prepare=True` runs the
+  pipeline's weld and normal recalculation, which merges **coincident geometry** — a second shell
+  lying on the first loses its duplicate faces — so never use it blindly on sculpted assets.
+  From there `set_material` → `validate_asset` → `finalize_asset` is the normal path.
 
 Responses are JSON. `{"ok": false, "error": "..."}` means the call failed — read the message; it
 carries the real Blender error, not a generic wrapper. Image-returning tools (`render_asset`,
@@ -117,8 +124,8 @@ Documented defaults: `finalize_asset` uses `triangle_budget=8000`, `collision="a
 
 ## 5. Recipes
 
-36 builders: `box, rounded_box, cylinder, tapered_cylinder, sphere, torus, arch, panel, pipe,
-curve, extrusion, lathe, rock, beam, barrel, crate, roof, window, door, stairs, column, wall,
+37 builders: `box, rounded_box, cylinder, tapered_cylinder, sphere, torus, arch, panel, pipe,
+curve, extrusion, lathe, loft, rock, beam, barrel, crate, roof, window, door, stairs, column, wall,
 fence, tree, foliage_cluster, weapon_blade, weapon_handle, text, terrain, scatter, skydome,
 stone_kerb, flower_bed, courier_statue, bench, lantern_post`.
 
@@ -147,13 +154,21 @@ means the boundary does not close.
 - `detail: draft|game|hero` picks density; an explicit density parameter always wins.
 - Material spec: `color` [r,g,b], `roughness`, `metallic`, optional `texture` preset
   (`wood_grain, bark, stone, mossy, grass_blend, worn_metal, fabric, plaster,
-  concrete, brushed_metal, leather, soil`) with `tex_scale`, `tex_blend`,
-  `tex_seed`. Unknown preset names warn and fall back to flat color.
+  concrete, brushed_metal, leather, soil, marble`) with `tex_scale`, `tex_blend`,
+  `tex_seed`, plus `tex_veins` (0-1, re-lays the vein field, marble only),
+  `tex_vein_tone` (0-1, vein brightness, default 0.35), `tex_vein_color` (linear
+  RGB vein hue) and `tex_vein_mix` (0-1 how far to that colour, default 0.45).
+  Unknown preset names warn, fall back to flat color and fail validation.
 - Vistas compose environment scenes: `terrain` (seeded value noise), `scatter` (stamps an earlier
   node across a terrain node by name), `skydome` (render-only backdrop, excluded from
   validate/finalize/export). Budget tens of thousands of triangles for a vista, not 8k.
-- A misspelled builder parameter is not always an error: the result reports `ignored_params`.
-  Check that list — "built" is not the same as "accepted what you asked for".
+- A misspelled builder parameter is reported in `ignored_params` and in `warnings`, and
+  `validate_asset` fails its `params_respected` check; pass `allow_ignored_params=True`
+  only when a degraded build is genuinely intended.
+- `extrusion` accepts `bevel`, `bevel_segments`, `subdivision` and `smooth` for rounded
+  solids; the profile is extruded in Z (profile lies in XY), so rotate it upright with
+  `rotation`. For real volume, `loft` sweeps `sections` (`center`, `profile`, optional
+  `scale`/`roll`, `cap_ends`) along a centreline with parallel-transported frames.
 
 ## 6. Troubleshooting
 
