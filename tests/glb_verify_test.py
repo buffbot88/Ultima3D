@@ -14,7 +14,7 @@ from ultima3d.glb_verify import verify_glb, verify_glb_exports
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _document(position_index=0):
+def _document(position_index=0, material_index=0):
     return {
         "asset": {"version": "2.0"},
         "buffers": [{"byteLength": 68}],
@@ -32,7 +32,7 @@ def _document(position_index=0):
         "meshes": [{"primitives": [{
             "attributes": {"POSITION": position_index, "TEXCOORD_0": 1},
             "indices": 2,
-            "material": 0,
+            "material": material_index,
         }]}],
     }
 
@@ -60,6 +60,17 @@ def main():
         bad_reference = root / "bad_reference.glb"
         _write_glb(bad_reference, _document(position_index=99))
         assert not verify_glb(bad_reference)["ok"]
+        bad_material = root / "bad_material.glb"
+        _write_glb(bad_material, _document(material_index=99))
+        assert not verify_glb(bad_material)["ok"]
+
+        bad_json = root / "bad_json.glb"
+        _write_glb(bad_json, _document())
+        invalid_json = bytearray(bad_json.read_bytes())
+        json_length = struct.unpack_from("<I", invalid_json, 12)[0]
+        invalid_json[20:20 + json_length] = b"!" + b" " * (json_length - 1)
+        bad_json.write_bytes(invalid_json)
+        assert not verify_glb(bad_json)["ok"]
 
         truncated = root / "truncated.glb"
         truncated.write_bytes(b"glTF")
