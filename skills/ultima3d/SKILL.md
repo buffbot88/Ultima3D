@@ -76,7 +76,8 @@ explicitly asks for another session.
    deterministically; `set_material` and `set_geometry` are the other parametric edits.
 5. **Validate** — `validate_asset` (7 machine checks) plus `check_assertions` against the
    blueprint. Fix failures before shipping.
-6. **Finalize** — `finalize_asset` (clean, UV, decimate, bake, LODs, collision, GLB + `asset.json`). Check its returned GLB verification report before handoff.
+6. **Finalize** — `finalize_asset` (clean, UV, decimate, bake, LODs, collision, GLB + `asset.json`).
+   Check its returned GLB verification report before handoff.
 7. **Hand off** — `export_asset_to_godot` copies the GLB into a Godot project.
 
 ```bash

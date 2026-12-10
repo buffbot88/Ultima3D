@@ -495,10 +495,9 @@ def finalize_asset(
     channels: list[str] | None = None,
     bake: bool = True,
 ) -> str:
-    """Game-ready export: clean, UV, decimate to budget, bake textures, LODs, collision hull, GLB + asset.json.
+    """Export a cleaned, UV-mapped, budgeted, textured asset with LODs, collision, GLBs, and asset.json.
 
-    lods e.g. [8000, 4000, 1500] (first = main budget; later entries become LOD files).
-    channels from: albedo, normal, roughness, metallic. Returns file paths and stats.
+    `lods` uses the first budget for the main file; channels include albedo, normal, roughness, and metallic. Returns file paths, stats, and per-file verification.
     """
     export_dir = _out("export")
     r = _w.call("finalize", {

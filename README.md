@@ -475,7 +475,8 @@ whichever density knobs a builder accepts; explicit params always win; per-node
 - `<name>_collision.glb` — convex hull of the union
 - `<name>_<channel>.png` — baked PBR channels (per mesh when multi-mesh)
 - `asset.json` — triangles, dimensions, materials, objects, manifest, texture paths, rig block
-- `finalize_asset` response — read-only GLB verification for the main asset, each LOD, and collision file (container, mesh, triangle, UV, and material references)
+
+The returned `finalize_asset` result also includes read-only GLB verification for the main asset, each LOD, and the collision file (container, mesh, triangle, UV, and material references).
 
 ## 🗂️ Layout
 
