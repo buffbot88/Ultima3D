@@ -3,6 +3,9 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -31,6 +34,17 @@ def main():
         assert required in names, f"missing tool: {required}"
     assert "live_blender_call" not in names, "proxy tool survived the fold-in"
     assert len(names) >= 50, f"expected 50+ folded tools, got {len(names)}"
+
+    # Finalize exposes artifact verification without changing the worker contract.
+    test_root = Path(__file__).resolve().parents[1] / "output"
+    with tempfile.TemporaryDirectory(dir=test_root) as temp:
+        export_dir = Path(temp) / "export"
+        export_dir.mkdir()
+        with patch.object(proc, "_out", return_value=export_dir), \
+             patch.object(proc._w, "call", return_value={"files": {"main": str(export_dir / "missing.glb")}}):
+            result = json.loads(proc.finalize_asset())
+        assert result["verification"]["pass"] is False, result
+        assert "main" in result["verification"]["files"], result
 
     # 3. Prompt survived the port.
     prompts = mcp.list_prompts()

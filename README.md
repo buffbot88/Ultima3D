@@ -221,7 +221,7 @@ over stdio MCP or the daemon — 19 procedural/pipeline, 36 live-Blender
 | `set_material(...)` | PBR material + optional procedural texture preset (13 presets: wood, bark, stone, mossy, grass, worn/brushed metal, fabric, plaster, concrete, leather, soil, marble) |
 | `validate_asset(triangle_budget)` | 7 machine checks (see below) |
 | `check_assertions(assertions, materials)` | Part count, ratios, symmetry, color coverage over renders; unmeasurable → `manual` |
-| `finalize_asset(...)` | Clean → UV → decimate → bake → LODs → collision → GLB + `asset.json` |
+| `finalize_asset(...)` | Clean → UV → decimate → bake → LODs → collision → GLB + `asset.json` and artifact verification |
 | `rig_asset(bones)` | Multi-bone auto-rig with automatic weights |
 | `save_recipe(path)` / `load_recipe(path, rebuild)` | Editable, replayable generation history (JSON) |
 | `ultima3d_status()` | Worker health: Blender version, liveness |
@@ -475,6 +475,7 @@ whichever density knobs a builder accepts; explicit params always win; per-node
 - `<name>_collision.glb` — convex hull of the union
 - `<name>_<channel>.png` — baked PBR channels (per mesh when multi-mesh)
 - `asset.json` — triangles, dimensions, materials, objects, manifest, texture paths, rig block
+- `finalize_asset` response — read-only GLB verification for the main asset, each LOD, and collision file (container, mesh, triangle, UV, and material references)
 
 ## 🗂️ Layout
 

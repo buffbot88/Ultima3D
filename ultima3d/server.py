@@ -53,6 +53,7 @@ if __package__ in (None, ""):
 
 from .registry import mcp
 from .session import SESSION, SessionExpired
+from .glb_verify import verify_glb_exports
 
 # Side-effect imports: register live-Blender + Godot + GIMP tools on the same
 # server. Each module is gated by state/config.json (see ultima3d.config),
@@ -499,12 +500,14 @@ def finalize_asset(
     lods e.g. [8000, 4000, 1500] (first = main budget; later entries become LOD files).
     channels from: albedo, normal, roughness, metallic. Returns file paths and stats.
     """
+    export_dir = _out("export")
     r = _w.call("finalize", {
         "name": name, "triangle_budget": triangle_budget, "lods": lods,
         "collision": collision, "texture_resolution": texture_resolution,
         "channels": channels or ["albedo", "normal", "roughness"],
-        "bake": bake, "dir": str(_out("export")),
+        "bake": bake, "dir": str(export_dir),
     })
+    r["verification"] = verify_glb_exports(r.get("files"), export_dir)
     return json.dumps(r)
 
 
